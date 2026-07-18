@@ -3,7 +3,7 @@ import re
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Category, Ingredient, Recipe, Step
-from app.db.repositories import CategoryRepository, RecipeRepository
+from app.db.repositories import CategoryRepository, RecipeRepository, commit_write
 from app.schemas.recipe import ParsedIngredient, ParsedRecipe
 from app.services.ingredient_normalizer import IngredientNormalizer
 
@@ -50,18 +50,14 @@ class RecipeService:
         source_file_path: str,
         ocr_text: str,
     ) -> Recipe:
-        number = await self.recipes.next_number(family_id, category.id)
-        recipe = Recipe(
+        recipe = await self.recipes.create_with_next_number(
             family_id=family_id,
             created_by_user_id=created_by_user_id,
             category_id=category.id,
-            number_in_category=number,
             title=parsed_recipe.title,
             source_file_path=source_file_path,
             ocr_text=ocr_text,
         )
-        self.session.add(recipe)
-        await self.session.flush()
         for index, ingredient in enumerate(parsed_recipe.ingredients, start=1):
             self.session.add(
                 Ingredient(
@@ -157,6 +153,7 @@ class RecipeService:
             return None
         recipe.title = title.strip()[:255] or recipe.title
         await self.session.flush()
+        await commit_write(self.session)
         return recipe
 
     async def update_recipe_ingredients(self, family_id: int, recipe_id: int, text: str) -> Recipe | None:
@@ -180,7 +177,9 @@ class RecipeService:
                 )
             )
         await self.session.flush()
-        return await self.recipes.by_id(family_id, recipe_id)
+        recipe = await self.recipes.by_id(family_id, recipe_id)
+        await commit_write(self.session)
+        return recipe
 
     async def update_recipe_steps(self, family_id: int, recipe_id: int, text: str) -> Recipe | None:
         recipe = await self.recipes.by_id(family_id, recipe_id)
@@ -193,7 +192,9 @@ class RecipeService:
         for index, step in enumerate(self.parse_step_lines(text), start=1):
             recipe.steps.append(Step(recipe_id=recipe.id, position=index, text=step))
         await self.session.flush()
-        return await self.recipes.by_id(family_id, recipe_id)
+        recipe = await self.recipes.by_id(family_id, recipe_id)
+        await commit_write(self.session)
+        return recipe
 
     async def recipes_for_plan(self, family_id: int, plan: dict[str, list[int]]) -> tuple[list[Recipe], list[str]]:
         found: list[Recipe] = []
@@ -233,4 +234,17 @@ class RecipeService:
         if recipe is None:
             return False
         await self.session.delete(recipe)
+        await commit_write(self.session)
         return True
+
+    async def delete_recipe_by_id(
+        self,
+        family_id: int,
+        recipe_id: int,
+    ) -> Recipe | None:
+        recipe = await self.recipes.by_id(family_id, recipe_id)
+        if recipe is None:
+            return None
+        await self.session.delete(recipe)
+        await commit_write(self.session)
+        return recipe

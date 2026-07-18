@@ -9,6 +9,12 @@ platform's secret store. SQLite data, uploads, backups, logs, Python
 caches, and local worktrees are intentionally excluded from Git and Docker build
 contexts.
 
+SQLite runtime policy: every SQLAlchemy SQLite connection enables
+`PRAGMA foreign_keys=ON` and uses a 5,000 ms `busy_timeout`. Write boundaries
+map exhausted lock/conflict handling to a stable application error. Alembic
+temporarily suspends FK enforcement only while rebuilding SQLite tables and
+restores it before releasing the migration connection.
+
 Rotation decision (2026-07-18): the repository owner must rotate the Telegram bot
 token and OpenAI API credential before any production deployment. Status: pending.
 The available checkout has no historical repository or remote to inspect, so past

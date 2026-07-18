@@ -274,7 +274,7 @@ def test_fresh_database_upgrades_to_head_without_model_drift(
 
     command.upgrade(config, "head")
 
-    assert _current_revision(config) == _head_revision(config) == "0003_recipe_drafts"
+    assert _current_revision(config) == _head_revision(config) == "0004_recipe_child_cascades"
     assert _named_indexes(database_path) == _model_index_names()
     assert PREVIOUS_SNAPSHOT_DIFFERENCES_FROM_0001["not_null_columns"] <= _not_null_columns(
         database_path
@@ -301,7 +301,7 @@ def test_verified_previous_snapshot_can_be_stamped_then_upgraded_without_data_lo
     command.stamp(config, "0001_initial")
     command.upgrade(config, "head")
 
-    assert _current_revision(config) == "0003_recipe_drafts"
+    assert _current_revision(config) == "0004_recipe_child_cascades"
     assert _named_indexes(database_path) == _model_index_names()
     _assert_populated_fixture(database_path)
     command.check(config)
@@ -410,6 +410,31 @@ def test_populated_0001_upgrade_downgrade_reupgrade_preserves_data(
     command.check(config)
 
 
+def test_recipe_child_cascade_migration_preserves_rows_and_enforces_delete(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database_path = tmp_path / "recipe-child-cascade.db"
+    config = _config(database_path, monkeypatch)
+    command.upgrade(config, "0003_recipe_drafts")
+    _insert_populated_fixture(database_path)
+
+    command.upgrade(config, "head")
+
+    with sqlite3.connect(database_path) as connection:
+        ingredient_fk = connection.execute(
+            "PRAGMA foreign_key_list('ingredients')"
+        ).fetchone()
+        step_fk = connection.execute("PRAGMA foreign_key_list('steps')").fetchone()
+        assert ingredient_fk is not None and ingredient_fk[6] == "CASCADE"
+        assert step_fk is not None and step_fk[6] == "CASCADE"
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute("DELETE FROM recipes WHERE id = 1")
+        assert connection.execute("SELECT COUNT(*) FROM ingredients").fetchone() == (0,)
+        assert connection.execute("SELECT COUNT(*) FROM steps").fetchone() == (0,)
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
 def test_startup_revision_check_refuses_outdated_database(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -417,7 +442,10 @@ def test_startup_revision_check_refuses_outdated_database(
     config = _config(database_path, monkeypatch)
     command.upgrade(config, "0001_initial")
 
-    with pytest.raises(database.DatabaseRevisionError, match="0001_initial.*0003_recipe_drafts"):
+    with pytest.raises(
+        database.DatabaseRevisionError,
+        match="0001_initial.*0004_recipe_child_cascades",
+    ):
         database.assert_database_revision(settings.database_url)
 
 

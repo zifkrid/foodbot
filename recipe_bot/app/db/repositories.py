@@ -1,4 +1,6 @@
 from sqlalchemy import func, select
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -13,17 +15,46 @@ DEFAULT_CATEGORIES = [
 ]
 
 
+class ConcurrentWriteError(RuntimeError):
+    """A stable boundary error for exhausted SQLite write contention."""
+
+
+def map_database_write_error(
+    error: IntegrityError | OperationalError,
+) -> ConcurrentWriteError:
+    if isinstance(error, OperationalError):
+        return ConcurrentWriteError("Database is busy; please retry the operation.")
+    return ConcurrentWriteError("Database rejected a conflicting write.")
+
+
+async def commit_write(session: AsyncSession) -> None:
+    try:
+        await session.commit()
+    except (IntegrityError, OperationalError) as error:
+        await session.rollback()
+        raise map_database_write_error(error) from error
+
+
 class FamilyRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
 
     async def get_or_create_default_family(self) -> Family:
-        result = await self.session.scalar(select(Family).where(Family.title == settings.default_family_title))
-        if result:
-            return result
-        family = Family(title=settings.default_family_title)
-        self.session.add(family)
-        await self.session.flush()
+        try:
+            await self.session.execute(
+                sqlite_insert(Family)
+                .values(title=settings.default_family_title)
+                .on_conflict_do_nothing(index_elements=[Family.title])
+            )
+            family = await self.session.scalar(
+                select(Family).where(
+                    Family.title == settings.default_family_title
+                )
+            )
+        except (IntegrityError, OperationalError) as error:
+            raise map_database_write_error(error) from error
+        if family is None:
+            raise ConcurrentWriteError("Database rejected a conflicting write.")
         return family
 
 
@@ -32,13 +63,24 @@ class UserRepository:
         self.session = session
 
     async def get_or_create_allowed_user(self, telegram_user_id: int, full_name: str | None) -> User:
-        user = await self.session.scalar(select(User).where(User.telegram_user_id == telegram_user_id))
-        if user:
-            return user
         family = await FamilyRepository(self.session).get_or_create_default_family()
-        user = User(telegram_user_id=telegram_user_id, full_name=full_name, family_id=family.id)
-        self.session.add(user)
-        await self.session.flush()
+        try:
+            await self.session.execute(
+                sqlite_insert(User)
+                .values(
+                    telegram_user_id=telegram_user_id,
+                    full_name=full_name,
+                    family_id=family.id,
+                )
+                .on_conflict_do_nothing(index_elements=[User.telegram_user_id])
+            )
+            user = await self.session.scalar(
+                select(User).where(User.telegram_user_id == telegram_user_id)
+            )
+        except (IntegrityError, OperationalError) as error:
+            raise map_database_write_error(error) from error
+        if user is None:
+            raise ConcurrentWriteError("Database rejected a conflicting write.")
         return user
 
 
@@ -47,11 +89,26 @@ class CategoryRepository:
         self.session = session
 
     async def ensure_defaults(self) -> None:
-        for slug, title, hashtag in DEFAULT_CATEGORIES:
-            exists = await self.session.scalar(select(Category).where(Category.slug == slug))
-            if not exists:
-                self.session.add(Category(slug=slug, title=title, hashtag=hashtag))
-        await self.session.flush()
+        existing = set(
+            await self.session.scalars(
+                select(Category.slug).where(
+                    Category.slug.in_(slug for slug, _, _ in DEFAULT_CATEGORIES)
+                )
+            )
+        )
+        if len(existing) == len(DEFAULT_CATEGORIES):
+            return
+        try:
+            for slug, title, hashtag in DEFAULT_CATEGORIES:
+                if slug in existing:
+                    continue
+                await self.session.execute(
+                    sqlite_insert(Category)
+                    .values(slug=slug, title=title, hashtag=hashtag)
+                    .on_conflict_do_nothing(index_elements=[Category.slug])
+                )
+        except (IntegrityError, OperationalError) as error:
+            raise map_database_write_error(error) from error
 
     async def by_hashtag(self, hashtag: str) -> Category | None:
         await self.ensure_defaults()
@@ -75,13 +132,42 @@ class RecipeRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
 
-    async def next_number(self, family_id: int, category_id: int) -> int:
-        current = await self.session.scalar(
-            select(func.max(Recipe.number_in_category)).where(
-                Recipe.family_id == family_id, Recipe.category_id == category_id
+    async def create_with_next_number(
+        self,
+        *,
+        family_id: int,
+        created_by_user_id: int,
+        category_id: int,
+        title: str,
+        source_file_path: str,
+        ocr_text: str,
+    ) -> Recipe:
+        next_number = (
+            select(func.coalesce(func.max(Recipe.number_in_category), 0) + 1)
+            .where(
+                Recipe.family_id == family_id,
+                Recipe.category_id == category_id,
             )
+            .scalar_subquery()
         )
-        return int(current or 0) + 1
+        statement = (
+            sqlite_insert(Recipe)
+            .values(
+                family_id=family_id,
+                created_by_user_id=created_by_user_id,
+                category_id=category_id,
+                number_in_category=next_number,
+                title=title,
+                source_file_path=source_file_path,
+                ocr_text=ocr_text,
+            )
+            .returning(Recipe)
+        )
+        try:
+            result = await self.session.execute(statement)
+            return result.scalar_one()
+        except (IntegrityError, OperationalError) as error:
+            raise map_database_write_error(error) from error
 
     async def list_by_category(self, family_id: int, category_id: int) -> list[Recipe]:
         result = await self.session.scalars(

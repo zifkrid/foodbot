@@ -132,7 +132,6 @@ async def _rename_recipe(
         recipe = None if category is None else await service.recipes.by_category_number(family_id, category.id, number)
         if recipe is not None:
             recipe = await service.update_recipe_title(family_id, recipe.id, title)
-            await session.commit()
         card = None if recipe is None else service.format_recipe_card(recipe)
     if recipe is None or card is None:
         await message.answer("Рецепт не найден в вашей семейной базе.")
@@ -194,7 +193,6 @@ async def update_recipe_title(message: Message, state: FSMContext, family_id: in
     async with session_maker() as session:
         service = RecipeService(session)
         recipe = await service.update_recipe_title(family_id, int(data["recipe_id"]), message.text or "")
-        await session.commit()
         card = None if recipe is None else service.format_recipe_card(recipe)
     await _finish_edit(message, state, card, int(data["recipe_id"]))
 
@@ -205,7 +203,6 @@ async def update_recipe_ingredients(message: Message, state: FSMContext, family_
     async with session_maker() as session:
         service = RecipeService(session)
         recipe = await service.update_recipe_ingredients(family_id, int(data["recipe_id"]), message.text or "")
-        await session.commit()
         card = None if recipe is None else service.format_recipe_card(recipe)
     await _finish_edit(message, state, card, int(data["recipe_id"]))
 
@@ -216,7 +213,6 @@ async def update_recipe_steps(message: Message, state: FSMContext, family_id: in
     async with session_maker() as session:
         service = RecipeService(session)
         recipe = await service.update_recipe_steps(family_id, int(data["recipe_id"]), message.text or "")
-        await session.commit()
         card = None if recipe is None else service.format_recipe_card(recipe)
     await _finish_edit(message, state, card, int(data["recipe_id"]))
 

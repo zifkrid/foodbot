@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.db.models import DraftStatus, Recipe, RecipeDraft
+from app.db.repositories import commit_write
 from app.services.recipe_service import RecipeService
 
 
@@ -52,6 +53,7 @@ class DraftService:
         )
         self.session.add(draft)
         await self.session.flush()
+        await commit_write(self.session)
         return draft
 
     async def get_reviewing_draft(
@@ -95,7 +97,9 @@ class DraftService:
         )
         if result.rowcount != 1:
             raise DraftStateError("Draft is no longer editable.")
-        return await self._owned_draft(draft_id, family_id, user_id)
+        draft = await self._owned_draft(draft_id, family_id, user_id)
+        await commit_write(self.session)
+        return draft
 
     async def cancel_draft(
         self,
@@ -114,7 +118,7 @@ class DraftService:
             )
             .values(status=DraftStatus.CANCELLED, updated_at=_utcnow())
         )
-        await self.session.commit()
+        await commit_write(self.session)
         return result.rowcount == 1
 
     async def save_draft(
@@ -140,7 +144,7 @@ class DraftService:
             draft.status = DraftStatus.SAVED
             draft.saved_recipe_id = recipe.id
             await self.session.flush()
-            await self.session.commit()
+            await commit_write(self.session)
             return recipe
 
         draft = await self._owned_draft(draft_id, family_id, user_id)

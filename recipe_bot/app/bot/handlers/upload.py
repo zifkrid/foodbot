@@ -119,7 +119,6 @@ async def _process_upload_messages(
                 user_id=db_user_id,
                 payload=payload,
             )
-            await session.commit()
             await _disable_stored_draft_keyboard(message, state)
             await state.set_state(UploadStates.reviewing_draft)
             await state.update_data(
@@ -382,7 +381,6 @@ async def update_draft_title(
         await DraftService(session).update_draft_payload(
             str(data["draft_id"]), family_id, db_user_id, payload
         )
-        await session.commit()
     await _show_updated_draft(message, state, family_id, db_user_id)
 
 
@@ -406,7 +404,6 @@ async def update_draft_ingredients(
         await DraftService(session).update_draft_payload(
             str(data["draft_id"]), family_id, db_user_id, payload
         )
-        await session.commit()
     await _show_updated_draft(message, state, family_id, db_user_id)
 
 
@@ -430,5 +427,4 @@ async def update_draft_steps(
         await DraftService(session).update_draft_payload(
             str(data["draft_id"]), family_id, db_user_id, payload
         )
-        await session.commit()
     await _show_updated_draft(message, state, family_id, db_user_id)

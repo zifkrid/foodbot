@@ -18,7 +18,6 @@ async def delete_recipe(message: Message, family_id: int) -> None:
     try:
         async with session_maker() as session:
             deleted = await RecipeService(session).delete_recipe(family_id, parts[1], int(parts[2]))
-            await session.commit()
         if deleted:
             await message.answer("Рецепт удален.")
         else:
@@ -46,13 +45,11 @@ async def delete_recipe_confirmed(call: CallbackQuery, family_id: int) -> None:
     recipe_id = int(call.data.rsplit(":", 1)[1])
     async with session_maker() as session:
         service = RecipeService(session)
-        recipe = await service.get_recipe(family_id, recipe_id)
+        recipe = await service.delete_recipe_by_id(family_id, recipe_id)
         if recipe is None:
             await call.answer("Рецепт не найден", show_alert=True)
             return
         title = f"{recipe.category.title} #{recipe.number_in_category} - {recipe.title}"
-        await session.delete(recipe)
-        await session.commit()
     await call.message.edit_text(f"Рецепт удален: {title}")
 
 

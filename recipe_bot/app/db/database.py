@@ -7,13 +7,15 @@ from pathlib import Path
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import MetaData, create_engine
-from sqlalchemy.engine import make_url
+from sqlalchemy import MetaData, create_engine, event
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.config import settings
 from app.db.models import Base
 
+
+SQLITE_BUSY_TIMEOUT_MS = 5_000
 
 _STAMP_BASELINE_TABLES = frozenset(
     {
@@ -27,6 +29,25 @@ _STAMP_BASELINE_TABLES = frozenset(
         "users",
     }
 )
+_STAMP_BASELINE_ON_DELETE = {
+    ("ingredients", "recipe_id"): "NO ACTION",
+    ("steps", "recipe_id"): "NO ACTION",
+}
+
+
+@event.listens_for(Engine, "connect")
+def _enforce_sqlite_connection_policy(dbapi_connection, _connection_record) -> None:
+    """Enable integrity checks and a bounded lock wait on every SQLite handle."""
+    connection_module = type(dbapi_connection).__module__.lower()
+    if "sqlite" not in connection_module:
+        return
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
+    finally:
+        cursor.close()
+
 
 engine = create_async_engine(settings.database_url, echo=False, future=True)
 session_maker = async_sessionmaker(engine, expire_on_commit=False)
@@ -248,9 +269,34 @@ def _expected_sqlite_structure() -> dict[str, object]:
         stamp_baseline.create_all(expected_engine)
         raw_connection = expected_engine.raw_connection()
         try:
-            return _sqlite_structure(raw_connection.driver_connection)
+            structure = _sqlite_structure(raw_connection.driver_connection)
         finally:
             raw_connection.close()
+        # The stamp gate compares an unversioned historical snapshot with the
+        # 0001 baseline. Later Alembic revisions remain the sole authority for
+        # changes such as the 0004 delete actions represented in current models.
+        for (table_name, column_name), action in _STAMP_BASELINE_ON_DELETE.items():
+            table = structure[table_name]
+            assert isinstance(table, dict)
+            table["foreign_keys"] = tuple(
+                (
+                    source_column,
+                    target_table,
+                    target_column,
+                    on_update,
+                    action if source_column == column_name else on_delete,
+                    match,
+                )
+                for (
+                    source_column,
+                    target_table,
+                    target_column,
+                    on_update,
+                    on_delete,
+                    match,
+                ) in table["foreign_keys"]
+            )
+        return structure
     finally:
         expected_engine.dispose()
 
