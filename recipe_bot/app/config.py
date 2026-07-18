@@ -1,0 +1,45 @@
+from functools import lru_cache
+from pathlib import Path
+from typing import Annotated
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    bot_token: str = Field(..., alias="BOT_TOKEN")
+    database_url: str = Field("sqlite+aiosqlite:///./data/recipes.db", alias="DATABASE_URL")
+    upload_dir: Path = Field(Path("./uploads"), alias="UPLOAD_DIR")
+    max_upload_size_mb: int = Field(20, alias="MAX_UPLOAD_SIZE_MB")
+    allowed_telegram_user_ids: Annotated[set[int], NoDecode] = Field(
+        default_factory=set, alias="ALLOWED_TELEGRAM_USER_IDS"
+    )
+    owner_telegram_user_id: int = Field(..., alias="OWNER_TELEGRAM_USER_ID")
+    default_family_title: str = Field("Семейные рецепты", alias="DEFAULT_FAMILY_TITLE")
+    use_llm_parser: bool = Field(False, alias="USE_LLM_PARSER")
+    openai_api_key: str | None = Field(None, alias="OPENAI_API_KEY")
+    openai_model: str = Field("gpt-5.4-mini", alias="OPENAI_MODEL")
+    openai_base_url: str | None = Field(None, alias="OPENAI_BASE_URL")
+
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    @field_validator("allowed_telegram_user_ids", mode="before")
+    @classmethod
+    def parse_allowed_ids(cls, value: str | list[int] | set[int]) -> set[int]:
+        if isinstance(value, set):
+            return value
+        if isinstance(value, list):
+            return {int(item) for item in value}
+        return {int(item.strip()) for item in value.split(",") if item.strip()}
+
+    @property
+    def max_upload_size_bytes(self) -> int:
+        return self.max_upload_size_mb * 1024 * 1024
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()
