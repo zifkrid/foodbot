@@ -10,12 +10,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 # independently created application/test engines.
 from app.db import database as runtime_database  # noqa: F401
 from app.db.models import Base, Category, Family, Recipe, User
-from app.db.repositories import (
-    CategoryRepository,
-    FamilyRepository,
-    UserRepository,
-)
 from app.schemas.recipe import ParsedRecipe
+from app.services.auth_service import AuthService
 from app.services.recipe_service import RecipeService
 
 
@@ -121,26 +117,21 @@ async def test_concurrent_default_family_user_and_category_provisioning(
         start = asyncio.Event()
 
         async def provision(index: int) -> tuple[int, int]:
-            async with sessions() as session:
-                await start.wait()
-                family = await FamilyRepository(session).get_or_create_default_family()
-                user = await UserRepository(session).get_or_create_allowed_user(
-                    telegram_user_id=8000 + index,
-                    full_name=f"User {index}",
-                )
-                await CategoryRepository(session).ensure_defaults()
-                await session.commit()
-                return family.id, user.family_id
+            await start.wait()
+            user = await AuthService(sessions).provision_allowed_user(
+                telegram_user_id=8000,
+                full_name=f"User {index}",
+            )
+            return user.id, user.family_id
 
         tasks = [asyncio.create_task(provision(index)) for index in range(12)]
         start.set()
         identities = await asyncio.gather(*tasks)
 
-        family_ids = {family_id for identity in identities for family_id in identity}
-        assert len(family_ids) == 1
+        assert len(set(identities)) == 1
         async with sessions() as session:
             assert await session.scalar(select(func.count(Family.id))) == 1
-            assert await session.scalar(select(func.count(User.id))) == 12
+            assert await session.scalar(select(func.count(User.id))) == 1
             assert await session.scalar(select(func.count(Category.id))) == 3
     finally:
         await engine.dispose()

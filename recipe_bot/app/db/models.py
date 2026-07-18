@@ -106,7 +106,7 @@ class RecipeDraft(Base):
     source_file_paths: Mapped[str] = mapped_column(Text)
     expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
     saved_recipe_id: Mapped[int | None] = mapped_column(
-        ForeignKey("recipes.id"),
+        ForeignKey("recipes.id", ondelete="SET NULL"),
         nullable=True,
     )
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())

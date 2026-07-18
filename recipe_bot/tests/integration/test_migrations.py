@@ -274,7 +274,7 @@ def test_fresh_database_upgrades_to_head_without_model_drift(
 
     command.upgrade(config, "head")
 
-    assert _current_revision(config) == _head_revision(config) == "0004_recipe_child_cascades"
+    assert _current_revision(config) == _head_revision(config) == "0005_draft_recipe_set_null"
     assert _named_indexes(database_path) == _model_index_names()
     assert PREVIOUS_SNAPSHOT_DIFFERENCES_FROM_0001["not_null_columns"] <= _not_null_columns(
         database_path
@@ -301,7 +301,7 @@ def test_verified_previous_snapshot_can_be_stamped_then_upgraded_without_data_lo
     command.stamp(config, "0001_initial")
     command.upgrade(config, "head")
 
-    assert _current_revision(config) == "0004_recipe_child_cascades"
+    assert _current_revision(config) == "0005_draft_recipe_set_null"
     assert _named_indexes(database_path) == _model_index_names()
     _assert_populated_fixture(database_path)
     command.check(config)
@@ -410,6 +410,41 @@ def test_populated_0001_upgrade_downgrade_reupgrade_preserves_data(
     command.check(config)
 
 
+@pytest.mark.parametrize(
+    "revision",
+    [
+        "0001_initial",
+        "0002_schema_alignment",
+        "0003_recipe_drafts",
+        "0004_recipe_child_cascades",
+    ],
+)
+def test_each_supported_revision_upgrades_downgrades_and_reupgrades(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    revision: str,
+) -> None:
+    database_path = tmp_path / f"{revision}-roundtrip.db"
+    config = _config(database_path, monkeypatch)
+
+    command.upgrade(config, revision)
+    command.upgrade(config, "head")
+    command.downgrade(config, revision)
+    assert _current_revision(config) == revision
+    command.upgrade(config, "head")
+
+    assert _current_revision(config) == "0005_draft_recipe_set_null"
+    command.check(config)
+
+
+def test_alembic_environment_does_not_globally_disable_foreign_keys() -> None:
+    migration_environment = (
+        PROJECT_ROOT / "app" / "db" / "migrations" / "env.py"
+    ).read_text(encoding="utf-8")
+
+    assert "PRAGMA foreign_keys" not in migration_environment
+
+
 def test_recipe_child_cascade_migration_preserves_rows_and_enforces_delete(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -435,6 +470,78 @@ def test_recipe_child_cascade_migration_preserves_rows_and_enforces_delete(
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
+def test_upgrade_fails_closed_when_legacy_rows_have_orphan_references(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database_path = tmp_path / "legacy-orphans.db"
+    config = _config(database_path, monkeypatch)
+    command.upgrade(config, "0003_recipe_drafts")
+    with sqlite3.connect(database_path) as connection:
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.execute(
+            "INSERT INTO ingredients "
+            "(id, recipe_id, position, raw_text, name, normalized_name) "
+            "VALUES (1, 999999, 1, 'orphan', 'orphan', 'orphan')"
+        )
+        connection.execute(
+            "INSERT INTO recipe_drafts "
+            "(id, family_id, user_id, status, payload, source_file_paths, expires_at) "
+            "VALUES ('orphan-draft', 888888, 777777, 'reviewing', '{}', '', "
+            "'2099-01-01 00:00:00')"
+        )
+        connection.commit()
+
+    with pytest.raises(RuntimeError, match="foreign key violations"):
+        command.upgrade(config, "head")
+
+    assert _current_revision(config) == "0003_recipe_drafts"
+
+
+def test_draft_recipe_set_null_migration_roundtrip_preserves_saved_draft(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database_path = tmp_path / "draft-set-null.db"
+    config = _config(database_path, monkeypatch)
+    command.upgrade(config, "0004_recipe_child_cascades")
+    _insert_populated_fixture(database_path)
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            "INSERT INTO recipe_drafts "
+            "(id, family_id, user_id, status, payload, source_file_paths, expires_at, "
+            "saved_recipe_id) VALUES ('saved-history', 1, 1, 'saved', '{}', "
+            "'synthetic.file', '2099-01-01 00:00:00', 1)"
+        )
+        connection.commit()
+
+    command.upgrade(config, "head")
+    with sqlite3.connect(database_path) as connection:
+        draft_fk = next(
+            row
+            for row in connection.execute("PRAGMA foreign_key_list('recipe_drafts')")
+            if row[3] == "saved_recipe_id"
+        )
+        assert draft_fk[6] == "SET NULL"
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute("DELETE FROM recipes WHERE id = 1")
+        assert connection.execute(
+            "SELECT status, saved_recipe_id FROM recipe_drafts WHERE id = 'saved-history'"
+        ).fetchone() == ("saved", None)
+
+    command.downgrade(config, "0004_recipe_child_cascades")
+    with sqlite3.connect(database_path) as connection:
+        draft_fk = next(
+            row
+            for row in connection.execute("PRAGMA foreign_key_list('recipe_drafts')")
+            if row[3] == "saved_recipe_id"
+        )
+        assert draft_fk[6] == "NO ACTION"
+        assert connection.execute(
+            "SELECT status, saved_recipe_id FROM recipe_drafts WHERE id = 'saved-history'"
+        ).fetchone() == ("saved", None)
+
+
 def test_startup_revision_check_refuses_outdated_database(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -444,7 +551,7 @@ def test_startup_revision_check_refuses_outdated_database(
 
     with pytest.raises(
         database.DatabaseRevisionError,
-        match="0001_initial.*0004_recipe_child_cascades",
+        match="0001_initial.*0005_draft_recipe_set_null",
     ):
         database.assert_database_revision(settings.database_url)
 

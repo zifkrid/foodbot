@@ -6,9 +6,9 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.db.models import DraftStatus, Recipe, RecipeDraft
-from app.db.repositories import commit_write
-from app.services.recipe_service import RecipeService
+from app.db.models import DraftStatus, Recipe, RecipeDraft, User
+from app.db.repositories import commit_write, stable_write
+from app.services.recipe_service import FamilyMismatchError, RecipeService
 
 
 DRAFT_TTL = timedelta(hours=24)
@@ -34,12 +34,21 @@ class DraftService:
     def __init__(self, session: AsyncSession):
         self.session = session
 
+    @stable_write
     async def create_draft(
         self,
         family_id: int,
         user_id: int,
         payload: dict,
     ) -> RecipeDraft:
+        owner_id = await self.session.scalar(
+            select(User.id).where(
+                User.id == user_id,
+                User.family_id == family_id,
+            )
+        )
+        if owner_id is None:
+            raise FamilyMismatchError("Draft owner does not belong to this family.")
         stored_payload = deepcopy(payload)
         source_file_paths = str(stored_payload.pop("source_file_path", ""))
         draft = RecipeDraft(
@@ -75,6 +84,7 @@ class DraftService:
             raise DraftUnavailableError("Draft is stale or unavailable.")
         return draft
 
+    @stable_write
     async def update_draft_payload(
         self,
         draft_id: str,
@@ -101,6 +111,7 @@ class DraftService:
         await commit_write(self.session)
         return draft
 
+    @stable_write
     async def cancel_draft(
         self,
         draft_id: str,
@@ -121,6 +132,7 @@ class DraftService:
         await commit_write(self.session)
         return result.rowcount == 1
 
+    @stable_write
     async def save_draft(
         self,
         draft_id: str,

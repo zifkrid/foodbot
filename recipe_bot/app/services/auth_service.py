@@ -11,6 +11,7 @@ from app.db.models import User
 from app.db.repositories import (
     CategoryRepository,
     ConcurrentWriteError,
+    DatabaseWriteError,
     UserRepository,
     map_database_write_error,
 )
@@ -41,6 +42,10 @@ class AuthService:
                 conflict = map_database_write_error(error)
             except ConcurrentWriteError as error:
                 conflict = error
+            except DatabaseWriteError:
+                raise
+            if isinstance(conflict, DatabaseWriteError):
+                raise conflict
             if attempt + 1 == AUTH_WRITE_ATTEMPTS:
                 raise conflict
             await asyncio.sleep(0.05 * (attempt + 1))

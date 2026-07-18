@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -8,7 +9,17 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 # Importing the runtime database module installs the connection policy used by
 # independently created application/test engines.
 from app.db import database as runtime_database  # noqa: F401
-from app.db.models import Base, Category, Family, Ingredient, Recipe, Step, User
+from app.db.models import (
+    Base,
+    Category,
+    DraftStatus,
+    Family,
+    Ingredient,
+    Recipe,
+    RecipeDraft,
+    Step,
+    User,
+)
 
 
 def _sessions(database_path: Path) -> tuple:
@@ -109,5 +120,60 @@ async def test_raw_recipe_delete_cascades_to_ingredients_and_steps(
             assert await session.scalar(select(func.count(Ingredient.id))) == 0
             assert await session.scalar(select(func.count(Step.id))) == 0
             assert await session.scalar(text("PRAGMA foreign_key_check")) is None
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_recipe_delete_keeps_saved_draft_history_and_clears_recipe_link(
+    tmp_path: Path,
+) -> None:
+    engine, sessions = _sessions(tmp_path / "saved-draft-recipe-delete.db")
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            family = Family(title="Draft history family")
+            category = Category(slug="history", title="History", hashtag="#history")
+            session.add_all([family, category])
+            await session.flush()
+            user = User(telegram_user_id=9201, family_id=family.id)
+            session.add(user)
+            await session.flush()
+            recipe = Recipe(
+                family_id=family.id,
+                category_id=category.id,
+                created_by_user_id=user.id,
+                number_in_category=1,
+                title="Saved recipe",
+                source_file_path="saved.jpg",
+                ocr_text="saved",
+            )
+            session.add(recipe)
+            await session.flush()
+            session.add(
+                RecipeDraft(
+                    id="saved-draft-history",
+                    family_id=family.id,
+                    user_id=user.id,
+                    status=DraftStatus.SAVED,
+                    payload={},
+                    source_file_paths="saved.jpg",
+                    expires_at=datetime.now(UTC).replace(tzinfo=None)
+                    + timedelta(hours=1),
+                    saved_recipe_id=recipe.id,
+                )
+            )
+            await session.commit()
+            recipe_id = recipe.id
+
+        async with sessions.begin() as session:
+            await session.execute(delete(Recipe).where(Recipe.id == recipe_id))
+
+        async with sessions() as session:
+            draft = await session.get(RecipeDraft, "saved-draft-history")
+            assert draft is not None
+            assert draft.status is DraftStatus.SAVED
+            assert draft.saved_recipe_id is None
     finally:
         await engine.dispose()

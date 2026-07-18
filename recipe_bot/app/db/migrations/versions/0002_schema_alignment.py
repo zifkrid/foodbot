@@ -5,6 +5,8 @@ Revises: 0001_initial
 Create Date: 2026-07-18
 """
 
+from contextlib import contextmanager
+
 from alembic import op
 import sqlalchemy as sa
 from sqlalchemy import inspect
@@ -71,7 +73,32 @@ def _is_nullable(table_name: str, column_name: str) -> bool:
     return next(column["nullable"] for column in columns if column["name"] == column_name)
 
 
+def _assert_no_foreign_key_violations() -> None:
+    violations = op.get_bind().exec_driver_sql("PRAGMA foreign_key_check").fetchall()
+    if violations:
+        raise RuntimeError(
+            f"Migration refused: {len(violations)} foreign key violations exist."
+        )
+
+
+@contextmanager
+def _sqlite_batch_foreign_keys_disabled():
+    bind = op.get_bind()
+    if bind.dialect.name != "sqlite":
+        yield
+        return
+    migration_context = op.get_context()
+    with migration_context.autocommit_block():
+        bind.exec_driver_sql("PRAGMA foreign_keys=OFF")
+    try:
+        yield
+    finally:
+        with migration_context.autocommit_block():
+            bind.exec_driver_sql("PRAGMA foreign_keys=ON")
+
+
 def upgrade() -> None:
+    _assert_no_foreign_key_violations()
     for table_name in (
         "families",
         "categories",
@@ -91,21 +118,22 @@ def upgrade() -> None:
         if not drop_legacy_unique and not make_timestamp_not_null:
             continue
 
-        with op.batch_alter_table(
-            table_name,
-            naming_convention=_NAMING_CONVENTION,
-        ) as batch_op:
-            if drop_legacy_unique and unique_column:
-                batch_op.drop_constraint(
-                    f"uq_{table_name}_{unique_column}",
-                    type_="unique",
-                )
-            if make_timestamp_not_null and timestamp_column:
-                batch_op.alter_column(
-                    timestamp_column,
-                    existing_type=sa.DateTime(),
-                    nullable=False,
-                )
+        with _sqlite_batch_foreign_keys_disabled():
+            with op.batch_alter_table(
+                table_name,
+                naming_convention=_NAMING_CONVENTION,
+            ) as batch_op:
+                if drop_legacy_unique and unique_column:
+                    batch_op.drop_constraint(
+                        f"uq_{table_name}_{unique_column}",
+                        type_="unique",
+                    )
+                if make_timestamp_not_null and timestamp_column:
+                    batch_op.alter_column(
+                        timestamp_column,
+                        existing_type=sa.DateTime(),
+                        nullable=False,
+                    )
 
     for index_name, (table_name, columns) in _UNIQUE_INDEXES.items():
         if index_name not in _existing_index_names(table_name):
@@ -117,6 +145,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    _assert_no_foreign_key_violations()
     all_indexes = {**_UNIQUE_INDEXES, **_NON_UNIQUE_INDEXES}
     for index_name, (table_name, _) in reversed(list(all_indexes.items())):
         if index_name in _existing_index_names(table_name):
@@ -132,18 +161,19 @@ def downgrade() -> None:
     ):
         unique_column = _LEGACY_UNIQUE_COLUMNS.get(table_name)
         timestamp_column = _NOT_NULL_TIMESTAMPS.get(table_name)
-        with op.batch_alter_table(
-            table_name,
-            naming_convention=_NAMING_CONVENTION,
-        ) as batch_op:
-            if unique_column:
-                batch_op.create_unique_constraint(
-                    f"uq_{table_name}_{unique_column}",
-                    [unique_column],
-                )
-            if timestamp_column:
-                batch_op.alter_column(
-                    timestamp_column,
-                    existing_type=sa.DateTime(),
-                    nullable=True,
-                )
+        with _sqlite_batch_foreign_keys_disabled():
+            with op.batch_alter_table(
+                table_name,
+                naming_convention=_NAMING_CONVENTION,
+            ) as batch_op:
+                if unique_column:
+                    batch_op.create_unique_constraint(
+                        f"uq_{table_name}_{unique_column}",
+                        [unique_column],
+                    )
+                if timestamp_column:
+                    batch_op.alter_column(
+                        timestamp_column,
+                        existing_type=sa.DateTime(),
+                        nullable=True,
+                    )

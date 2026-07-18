@@ -1,9 +1,15 @@
 import re
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Category, Ingredient, Recipe, Step
-from app.db.repositories import CategoryRepository, RecipeRepository, commit_write
+from app.db.models import Category, Ingredient, Recipe, Step, User
+from app.db.repositories import (
+    CategoryRepository,
+    RecipeRepository,
+    commit_write,
+    stable_write,
+)
 from app.schemas.recipe import ParsedIngredient, ParsedRecipe
 from app.services.ingredient_normalizer import IngredientNormalizer
 
@@ -17,6 +23,10 @@ CATEGORY_WORDS = {
     "ужин": "dinner",
     "ужины": "dinner",
 }
+
+
+class FamilyMismatchError(ValueError):
+    """The requested family does not own the supplied user."""
 
 
 class RecipeService:
@@ -41,6 +51,7 @@ class RecipeService:
     async def list_recipes(self, family_id: int, category_id: int):
         return await self.recipes.list_by_category(family_id, category_id)
 
+    @stable_write
     async def create_recipe(
         self,
         family_id: int,
@@ -50,6 +61,14 @@ class RecipeService:
         source_file_path: str,
         ocr_text: str,
     ) -> Recipe:
+        creator_id = await self.session.scalar(
+            select(User.id).where(
+                User.id == created_by_user_id,
+                User.family_id == family_id,
+            )
+        )
+        if creator_id is None:
+            raise FamilyMismatchError("Recipe creator does not belong to this family.")
         recipe = await self.recipes.create_with_next_number(
             family_id=family_id,
             created_by_user_id=created_by_user_id,
@@ -147,6 +166,7 @@ class RecipeService:
                 steps.append(line)
         return steps
 
+    @stable_write
     async def update_recipe_title(self, family_id: int, recipe_id: int, title: str) -> Recipe | None:
         recipe = await self.recipes.by_id(family_id, recipe_id)
         if recipe is None:
@@ -156,6 +176,7 @@ class RecipeService:
         await commit_write(self.session)
         return recipe
 
+    @stable_write
     async def update_recipe_ingredients(self, family_id: int, recipe_id: int, text: str) -> Recipe | None:
         recipe = await self.recipes.by_id(family_id, recipe_id)
         if recipe is None:
@@ -181,6 +202,7 @@ class RecipeService:
         await commit_write(self.session)
         return recipe
 
+    @stable_write
     async def update_recipe_steps(self, family_id: int, recipe_id: int, text: str) -> Recipe | None:
         recipe = await self.recipes.by_id(family_id, recipe_id)
         if recipe is None:
@@ -223,6 +245,7 @@ class RecipeService:
                 found.append(recipe)
         return found
 
+    @stable_write
     async def delete_recipe(self, family_id: int, category_word: str, number: int) -> bool:
         slug = CATEGORY_WORDS.get(category_word.lower())
         if slug is None:
@@ -237,6 +260,7 @@ class RecipeService:
         await commit_write(self.session)
         return True
 
+    @stable_write
     async def delete_recipe_by_id(
         self,
         family_id: int,
