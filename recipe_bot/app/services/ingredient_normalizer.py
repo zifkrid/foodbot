@@ -8,7 +8,7 @@ from app.utils.units import normalize_unit
 AMOUNT_RE = re.compile(
     r"(?P<amount>\d+(?:[,.]\d+)?|\d+/\d+)\s*"
     r"(?P<unit>кг|г|гр|грамм(?:а|ов)?|мл|л|шт|штук|"
-    r"ст\.?\s*л\.?|ч\.?\s*л\.?|щепотк[аи]?|горст[ьи])?\b",
+    r"ст\.?\s*л\.?|ч\.?\s*л\.?|щепотк[аи]?|горст[ьи])\b",
     re.I,
 )
 APPROXIMATE_RE = re.compile(r"\b(?P<unit>по вкусу|щепотк[аи]?|горст[ьи])\b", re.I)

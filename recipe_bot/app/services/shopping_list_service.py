@@ -22,9 +22,12 @@ def parse_plan_text(text: str) -> dict[str, list[int]]:
     result: dict[str, list[int]] = {}
     for category, numbers in pattern.findall(text):
         slug = CATEGORY_ALIASES[category.lower()]
-        parsed_numbers = [int(item) for item in re.findall(r"\d+", numbers)]
-        if parsed_numbers:
-            result.setdefault(slug, []).extend(parsed_numbers)
+        recipe_numbers = result.setdefault(slug, [])
+        seen_numbers = set(recipe_numbers)
+        for number in (int(item) for item in re.findall(r"\d+", numbers)):
+            if number not in seen_numbers:
+                recipe_numbers.append(number)
+                seen_numbers.add(number)
     if not result:
         raise ValueError("ожидаю формат: завтраки: 1, 2, обеды: 3")
     return result

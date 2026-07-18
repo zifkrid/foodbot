@@ -1,6 +1,24 @@
 import re
 
 
+KNOWN_PRODUCT_FORMS = {
+    "молока": "молоко",
+    "молок": "молоко",
+    "молоко": "молоко",
+    "паприка": "паприка",
+    "паприк": "паприка",
+    "сметана": "сметана",
+    "сметан": "сметана",
+    "тыквенные семечки": "тыквенные семечки",
+    "тыквенных семечек": "тыквенные семечки",
+    "семечек тыквенных": "тыквенные семечки",
+    "семечки тыквенные": "тыквенные семечки",
+    "греческий йогурт": "греческий йогурт",
+    "греческого йогурта": "греческий йогурт",
+    "греческого йогурт": "греческий йогурт",
+}
+
+
 def clean_line(line: str) -> str:
     return re.sub(r"\s+", " ", line).strip()
 
@@ -11,8 +29,10 @@ def normalize_name(value: str) -> str:
     value = re.sub(r"[^a-zа-я0-9\s-]", " ", value)
     value = re.sub(r"\b\d+\b", " ", value)
     value = re.sub(r"\s+", " ", value).strip()
+    value = _normalize_known_product(value)
     value = _drop_measure_words(value)
     value = _normalize_product_phrase(value)
+    value = _normalize_known_product(value)
     aliases = {
         "горчиц": "горчица",
         "горчицы": "горчица",
@@ -61,6 +81,10 @@ def _strip_amounts_and_units(value: str) -> str:
     value = re.sub(rf"\b(?:{unit_pattern})\b", " ", value, flags=re.I)
     value = re.sub(r"\bпо вкусу\b", " ", value, flags=re.I)
     return value
+
+
+def _normalize_known_product(value: str) -> str:
+    return KNOWN_PRODUCT_FORMS.get(value, value)
 
 
 def _drop_measure_words(value: str) -> str:
@@ -123,6 +147,9 @@ def _singularize_last_word(value: str) -> str:
     words = value.split()
     last = words[-1]
     protected = {
+        "семечки",
+        "паприка",
+        "сметана",
         "корица",
         "соль",
         "морковь",

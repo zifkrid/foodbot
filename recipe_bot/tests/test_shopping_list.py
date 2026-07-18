@@ -17,6 +17,10 @@ def test_parse_plan_text_allows_single_category() -> None:
     assert plan == {"breakfast": [1, 2]}
 
 
+def test_duplicate_recipe_number_does_not_double_amount() -> None:
+    assert parse_plan_text("завтраки: 1, 1") == {"breakfast": [1]}
+
+
 def test_build_shopping_list_sums_compatible_units() -> None:
     recipes = [
         SimpleNamespace(ingredients=[ingredient("мука", 1, "кг"), ingredient("молоко", 500, "мл")]),
@@ -119,6 +123,28 @@ def test_build_shopping_list_renormalizes_stored_names_and_marks_sweetener_appro
     assert "маринованные огурца: 100 г" not in text
     assert "манная круп: 30 г" not in text
     assert "масло для жарка: 5 г" not in text
+
+
+def test_build_shopping_list_repairs_newly_normalized_stored_names() -> None:
+    recipes = [
+        SimpleNamespace(
+            ingredients=[
+                ingredient("молок", 200, "мл"),
+                ingredient("паприк", 5, "г"),
+                ingredient("сметан", 200, "г"),
+                ingredient("семечек тыквенных", 30, "г"),
+                ingredient("греческого йогурт", 200, "г"),
+            ]
+        )
+    ]
+
+    text = ShoppingListService().build(recipes).to_text()
+
+    assert "молоко: 200 мл" in text
+    assert "паприка: 5 г" in text
+    assert "сметана: 200 г" in text
+    assert "тыквенные семечки: 30 г" in text
+    assert "греческий йогурт: 200 г" in text
 
 
 def test_build_shopping_list_marks_sesame_approximate_and_rounds_lemons_to_pieces() -> None:

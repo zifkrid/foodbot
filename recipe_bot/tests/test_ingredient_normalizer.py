@@ -1,3 +1,5 @@
+import pytest
+
 from app.services.ingredient_normalizer import IngredientNormalizer
 
 
@@ -13,6 +15,28 @@ def test_parse_piece_alias() -> None:
     assert item.normalized_name == "яйцо"
     assert item.amount == 3
     assert item.unit == "шт"
+
+
+def test_percentage_before_amount_is_not_used_as_quantity() -> None:
+    item = IngredientNormalizer().parse("творог 5% 200 г")
+
+    assert item.normalized_name == "творог"
+    assert item.amount == 200
+    assert item.unit == "г"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("молока 200 мл", "молоко"),
+        ("паприка 5 г", "паприка"),
+        ("сметана 200 г", "сметана"),
+        ("тыквенных семечек 30 г", "тыквенные семечки"),
+        ("греческого йогурта 200 г", "греческий йогурт"),
+    ],
+)
+def test_common_products_keep_natural_grocery_forms(raw: str, expected: str) -> None:
+    assert IngredientNormalizer().parse(raw).normalized_name == expected
 
 
 def test_normalizes_common_declensions_and_embedded_amounts() -> None:
