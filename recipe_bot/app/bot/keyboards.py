@@ -82,14 +82,14 @@ def delete_confirmation_keyboard(recipe_id: int) -> InlineKeyboardMarkup:
     )
 
 
-def upload_draft_keyboard() -> InlineKeyboardMarkup:
+def upload_draft_keyboard(draft_id: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="Сохранить", callback_data="upload:save")],
-            [InlineKeyboardButton(text="Изменить название", callback_data="upload:edit_title")],
-            [InlineKeyboardButton(text="Изменить ингредиенты", callback_data="upload:edit_ingredients")],
-            [InlineKeyboardButton(text="Изменить шаги", callback_data="upload:edit_steps")],
-            [InlineKeyboardButton(text="Отменить", callback_data="upload:cancel")],
+            [InlineKeyboardButton(text="Сохранить", callback_data=f"upload:save:{draft_id}")],
+            [InlineKeyboardButton(text="Изменить название", callback_data=f"upload:title:{draft_id}")],
+            [InlineKeyboardButton(text="Изменить ингредиенты", callback_data=f"upload:items:{draft_id}")],
+            [InlineKeyboardButton(text="Изменить шаги", callback_data=f"upload:steps:{draft_id}")],
+            [InlineKeyboardButton(text="Отменить", callback_data=f"upload:cancel:{draft_id}")],
         ]
     )
 

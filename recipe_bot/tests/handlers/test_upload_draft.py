@@ -1,0 +1,143 @@
+from contextlib import AbstractAsyncContextManager
+from types import SimpleNamespace
+
+import pytest
+
+from app.bot.handlers import upload
+from app.bot.keyboards import upload_draft_keyboard
+
+
+class _SessionContext(AbstractAsyncContextManager):
+    async def __aenter__(self):
+        return SimpleNamespace(commit=self._commit)
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return None
+
+    async def _commit(self) -> None:
+        return None
+
+
+class _State:
+    def __init__(self, data: dict | None = None) -> None:
+        self.cleared = False
+        self.data = data
+
+    async def get_data(self) -> dict:
+        return self.data or {
+            "category_id": 2,
+            "parsed_recipe": {"title": "Draft B", "ingredients": [], "steps": []},
+            "source_file_path": "b.jpg",
+            "ocr_text": "draft b",
+            "db_user_id": 7,
+            "draft_id": "draft_B_token",
+        }
+
+    async def clear(self) -> None:
+        self.cleared = True
+
+
+class _Message:
+    def __init__(self) -> None:
+        self.edits: list[str] = []
+        self.answers: list[str] = []
+        self.bot = SimpleNamespace()
+
+    async def edit_text(self, text: str, **kwargs) -> None:
+        self.edits.append(text)
+
+    async def answer(self, text: str, **kwargs) -> None:
+        self.answers.append(text)
+
+
+class _LegacyRecipeService:
+    def __init__(self, session) -> None:
+        pass
+
+    async def category_by_id(self, category_id: int):
+        return SimpleNamespace(id=category_id, title="Dinner")
+
+    def parsed_recipe_from_data(self, data: dict):
+        return SimpleNamespace(title=data["title"])
+
+    async def create_recipe(self, **kwargs):
+        return SimpleNamespace(
+            id=202,
+            title=kwargs["parsed_recipe"].title,
+            number_in_category=2,
+            category=kwargs["category"],
+        )
+
+
+@pytest.mark.asyncio
+async def test_old_callback_saves_bound_draft_a_not_current_fsm_draft_b(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    saved: list[tuple[str, int, int]] = []
+
+    class _DraftService:
+        def __init__(self, session) -> None:
+            pass
+
+        async def get_reviewing_draft(self, draft_id: str, family_id: int, user_id: int):
+            return SimpleNamespace(id=draft_id)
+
+        async def save_draft(self, draft_id: str, family_id: int, user_id: int):
+            saved.append((draft_id, family_id, user_id))
+            return SimpleNamespace(
+                id=101,
+                title="Draft A",
+                number_in_category=1,
+                category=SimpleNamespace(title="Breakfast"),
+            )
+
+    monkeypatch.setattr(upload, "session_maker", lambda: _SessionContext())
+    monkeypatch.setattr(upload, "DraftService", _DraftService, raising=False)
+    monkeypatch.setattr(upload, "RecipeService", _LegacyRecipeService)
+    state = _State()
+    message = _Message()
+    call = SimpleNamespace(data="upload:save:draft_A_token", message=message)
+
+    await upload.save_draft(call, state, family_id=3, db_user_id=7)
+
+    assert saved == [("draft_A_token", 3, 7)]
+    assert any("Draft A" in text for text in message.edits)
+    assert all("Draft B" not in text for text in message.edits)
+    assert state.cleared is False
+
+
+def test_upload_callbacks_bind_compact_draft_token_within_telegram_limit() -> None:
+    token = "A" * 22
+
+    keyboard = upload_draft_keyboard(token)
+    callback_data = [
+        button.callback_data
+        for row in keyboard.inline_keyboard
+        for button in row
+    ]
+
+    assert len(callback_data) == 5
+    assert all(data is not None and data.endswith(f":{token}") for data in callback_data)
+    assert all(len(data.encode("utf-8")) <= 64 for data in callback_data if data is not None)
+
+
+@pytest.mark.asyncio
+async def test_replacing_draft_removes_previous_message_keyboard() -> None:
+    edits: list[dict] = []
+
+    async def edit_message_reply_markup(**kwargs) -> None:
+        edits.append(kwargs)
+
+    message = _Message()
+    message.bot.edit_message_reply_markup = edit_message_reply_markup
+    state = _State(
+        {
+            "draft_id": "B" * 22,
+            "draft_message_chat_id": 17,
+            "draft_message_id": 29,
+        }
+    )
+
+    await upload._disable_stored_draft_keyboard(message, state)
+
+    assert edits == [{"chat_id": 17, "message_id": 29, "reply_markup": None}]

@@ -7,12 +7,26 @@ from pathlib import Path
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import create_engine
+from sqlalchemy import MetaData, create_engine
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.config import settings
 from app.db.models import Base
+
+
+_STAMP_BASELINE_TABLES = frozenset(
+    {
+        "categories",
+        "families",
+        "ingredient_aliases",
+        "ingredient_groups",
+        "ingredients",
+        "recipes",
+        "steps",
+        "users",
+    }
+)
 
 engine = create_async_engine(settings.database_url, echo=False, future=True)
 session_maker = async_sessionmaker(engine, expire_on_commit=False)
@@ -227,7 +241,11 @@ def _sqlite_structure(connection: sqlite3.Connection) -> dict[str, object]:
 def _expected_sqlite_structure() -> dict[str, object]:
     expected_engine = create_engine("sqlite://")
     try:
-        Base.metadata.create_all(expected_engine)
+        stamp_baseline = MetaData()
+        for table in Base.metadata.sorted_tables:
+            if table.name in _STAMP_BASELINE_TABLES:
+                table.to_metadata(stamp_baseline)
+        stamp_baseline.create_all(expected_engine)
         raw_connection = expected_engine.raw_connection()
         try:
             return _sqlite_structure(raw_connection.driver_connection)
@@ -276,7 +294,7 @@ def assert_schema_matches_models(database_url: str) -> None:
     expected = _expected_sqlite_structure()
     if actual != expected:
         raise DatabaseSchemaError(
-            "Database has structural differences from exact model metadata; "
+            "Database has structural differences from the approved stamp baseline; "
             "refusing to authorize an Alembic stamp."
         )
 

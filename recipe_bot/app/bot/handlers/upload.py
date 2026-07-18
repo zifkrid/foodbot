@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from aiogram import F, Router
+from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery
 from aiogram.types import Message
@@ -11,6 +12,7 @@ from app.bot.keyboards import main_menu_keyboard, upload_draft_keyboard
 from app.bot.states import UploadStates
 from app.config import settings
 from app.db.database import session_maker
+from app.services.draft_service import DraftService, DraftUnavailableError
 from app.services.file_storage import FileStorage, UnsupportedFileTypeError
 from app.services.llm_recipe_parser import LLMRecipeParser
 from app.services.ocr_service import OCRService
@@ -105,18 +107,34 @@ async def _process_upload_messages(
                 parsed = RecipeParser().parse(ocr_text)
 
             await status.edit_text("Готовлю черновик...")
+            payload = {
+                "category_id": category.id,
+                "parsed_recipe": service.parsed_recipe_to_data(parsed),
+                "source_file_path": _format_source_file_paths(file_paths),
+                "ocr_text": ocr_text,
+                "parser_warning": parser_warning,
+            }
+            persisted_draft = await DraftService(session).create_draft(
+                family_id=family_id,
+                user_id=db_user_id,
+                payload=payload,
+            )
+            await session.commit()
+            await _disable_stored_draft_keyboard(message, state)
             await state.set_state(UploadStates.reviewing_draft)
             await state.update_data(
-                category_id=category.id,
-                parsed_recipe=service.parsed_recipe_to_data(parsed),
-                source_file_path=_format_source_file_paths(file_paths),
-                ocr_text=ocr_text,
-                parser_warning=parser_warning,
-                db_user_id=db_user_id,
+                draft_id=persisted_draft.id,
             )
             draft = service.format_parsed_recipe_draft(category, parsed)
 
-        await status.edit_text(draft + (parser_warning or ""), reply_markup=upload_draft_keyboard())
+        await status.edit_text(
+            draft + (parser_warning or ""),
+            reply_markup=upload_draft_keyboard(persisted_draft.id),
+        )
+        await state.update_data(
+            draft_message_chat_id=status.chat.id,
+            draft_message_id=status.message_id,
+        )
     except UnsupportedFileTypeError:
         await message.answer("Поддерживаются только файлы .jpg, .jpeg, .png и .pdf.", reply_markup=main_menu_keyboard())
     except ValueError as exc:
@@ -127,107 +145,286 @@ def _format_source_file_paths(paths: list[Path]) -> str:
     return "\n".join(str(path) for path in paths)
 
 
-@router.callback_query(UploadStates.reviewing_draft, F.data == "upload:save")
-async def save_draft(call: CallbackQuery, state: FSMContext, family_id: int, db_user_id: int) -> None:
+def _callback_draft_id(call: CallbackQuery, action: str) -> str:
+    prefix = f"upload:{action}:"
+    data = call.data or ""
+    if not data.startswith(prefix) or not data[len(prefix) :]:
+        raise DraftUnavailableError("Draft callback is invalid.")
+    return data[len(prefix) :]
+
+
+async def _disable_stored_draft_keyboard(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
-    await call.message.edit_text("Сохраняю рецепт...")
-    async with session_maker() as session:
-        service = RecipeService(session)
-        category = await service.category_by_id(int(data["category_id"]))
-        if category is None:
-            await call.message.edit_text("Категория не найдена. Загрузите рецепт заново.")
-            await call.message.answer("Меню доступно ниже.", reply_markup=main_menu_keyboard())
-            await state.clear()
-            return
-        parsed = service.parsed_recipe_from_data(data["parsed_recipe"])
-        recipe = await service.create_recipe(
-            family_id=family_id,
-            created_by_user_id=int(data.get("db_user_id") or db_user_id),
-            category=category,
-            parsed_recipe=parsed,
-            source_file_path=data["source_file_path"],
-            ocr_text=data["ocr_text"],
+    chat_id = data.get("draft_message_chat_id")
+    message_id = data.get("draft_message_id")
+    if chat_id is None or message_id is None:
+        return
+    bot = getattr(message, "bot", None)
+    if bot is None:
+        return
+    try:
+        await bot.edit_message_reply_markup(
+            chat_id=int(chat_id),
+            message_id=int(message_id),
+            reply_markup=None,
         )
-        await session.commit()
-    await state.clear()
-    await call.message.edit_text(f"Рецепт сохранен: {recipe.category.title} #{recipe.number_in_category} - {recipe.title}")
-    await call.message.answer("Меню доступно ниже.", reply_markup=main_menu_keyboard())
+    except TelegramAPIError:
+        return
 
 
-@router.callback_query(UploadStates.reviewing_draft, F.data == "upload:cancel")
-async def cancel_draft(call: CallbackQuery, state: FSMContext) -> None:
-    await state.clear()
-    await call.message.edit_text("Сохранение отменено. Рецепт не добавлен в базу.")
-    await call.message.answer("Меню доступно ниже.", reply_markup=main_menu_keyboard())
-
-
-@router.callback_query(UploadStates.reviewing_draft, F.data == "upload:edit_title")
-async def request_draft_title(call: CallbackQuery, state: FSMContext) -> None:
+async def _clear_state_for_draft(state: FSMContext, draft_id: str) -> None:
     data = await state.get_data()
+    if data.get("draft_id") == draft_id:
+        await state.clear()
+
+
+@router.callback_query(F.data.startswith("upload:save:"))
+async def save_draft(call: CallbackQuery, state: FSMContext, family_id: int, db_user_id: int) -> None:
+    try:
+        draft_id = _callback_draft_id(call, "save")
+        await call.message.edit_text("Сохраняю рецепт...", reply_markup=None)
+        async with session_maker() as session:
+            service = DraftService(session)
+            await service.get_reviewing_draft(
+                draft_id=draft_id,
+                family_id=family_id,
+                user_id=db_user_id,
+            )
+            recipe = await service.save_draft(
+                draft_id=draft_id,
+                family_id=family_id,
+                user_id=db_user_id,
+            )
+    except DraftUnavailableError:
+        await call.message.edit_text(
+            "Этот черновик уже недоступен. Используйте последнюю карточку черновика.",
+            reply_markup=None,
+        )
+        return
+    await _clear_state_for_draft(state, draft_id)
+    await call.message.edit_text(
+        f"Рецепт сохранен: {recipe.category.title} #{recipe.number_in_category} - {recipe.title}",
+        reply_markup=None,
+    )
+    await call.message.answer("Меню доступно ниже.", reply_markup=main_menu_keyboard())
+
+
+@router.callback_query(F.data.startswith("upload:cancel:"))
+async def cancel_draft(
+    call: CallbackQuery,
+    state: FSMContext,
+    family_id: int,
+    db_user_id: int,
+) -> None:
+    try:
+        draft_id = _callback_draft_id(call, "cancel")
+        async with session_maker() as session:
+            cancelled = await DraftService(session).cancel_draft(
+                draft_id=draft_id,
+                family_id=family_id,
+                user_id=db_user_id,
+            )
+    except DraftUnavailableError:
+        cancelled = False
+    if not cancelled:
+        await call.message.edit_text(
+            "Этот черновик уже недоступен. Используйте последнюю карточку черновика.",
+            reply_markup=None,
+        )
+        return
+    await _clear_state_for_draft(state, draft_id)
+    await call.message.edit_text(
+        "Сохранение отменено. Рецепт не добавлен в базу.",
+        reply_markup=None,
+    )
+    await call.message.answer("Меню доступно ниже.", reply_markup=main_menu_keyboard())
+
+
+async def _load_callback_draft(
+    call: CallbackQuery,
+    state: FSMContext,
+    family_id: int,
+    db_user_id: int,
+    action: str,
+):
+    draft_id = _callback_draft_id(call, action)
     async with session_maker() as session:
-        parsed = RecipeService(session).parsed_recipe_from_data(data["parsed_recipe"])
+        draft = await DraftService(session).get_reviewing_draft(
+            draft_id=draft_id,
+            family_id=family_id,
+            user_id=db_user_id,
+        )
+        payload = dict(draft.payload)
+    await state.update_data(draft_id=draft_id, parsed_recipe=payload["parsed_recipe"])
+    return draft_id, payload
+
+
+@router.callback_query(F.data.startswith("upload:title:"))
+async def request_draft_title(
+    call: CallbackQuery,
+    state: FSMContext,
+    family_id: int,
+    db_user_id: int,
+) -> None:
+    try:
+        _, payload = await _load_callback_draft(call, state, family_id, db_user_id, "title")
+    except DraftUnavailableError:
+        await call.message.edit_text(
+            "Этот черновик уже недоступен. Используйте последнюю карточку черновика.",
+            reply_markup=None,
+        )
+        return
+    async with session_maker() as session:
+        parsed = RecipeService(session).parsed_recipe_from_data(payload["parsed_recipe"])
     await state.set_state(UploadStates.editing_title)
     await call.message.edit_text(
         "Отправьте новое название рецепта одним сообщением.\n\n"
-        f"Текущее предложенное название: {parsed.title}"
+        f"Текущее предложенное название: {parsed.title}",
+        reply_markup=None,
     )
 
 
-@router.callback_query(UploadStates.reviewing_draft, F.data == "upload:edit_ingredients")
-async def request_draft_ingredients(call: CallbackQuery, state: FSMContext) -> None:
+@router.callback_query(F.data.startswith("upload:items:"))
+async def request_draft_ingredients(
+    call: CallbackQuery,
+    state: FSMContext,
+    family_id: int,
+    db_user_id: int,
+) -> None:
+    try:
+        await _load_callback_draft(call, state, family_id, db_user_id, "items")
+    except DraftUnavailableError:
+        await call.message.edit_text(
+            "Этот черновик уже недоступен. Используйте последнюю карточку черновика.",
+            reply_markup=None,
+        )
+        return
     await state.set_state(UploadStates.editing_ingredients)
-    await call.message.edit_text("Отправьте ингредиенты списком. Каждый ингредиент с новой строки.")
+    await call.message.edit_text(
+        "Отправьте ингредиенты списком. Каждый ингредиент с новой строки.",
+        reply_markup=None,
+    )
 
 
-@router.callback_query(UploadStates.reviewing_draft, F.data == "upload:edit_steps")
-async def request_draft_steps(call: CallbackQuery, state: FSMContext) -> None:
+@router.callback_query(F.data.startswith("upload:steps:"))
+async def request_draft_steps(
+    call: CallbackQuery,
+    state: FSMContext,
+    family_id: int,
+    db_user_id: int,
+) -> None:
+    try:
+        await _load_callback_draft(call, state, family_id, db_user_id, "steps")
+    except DraftUnavailableError:
+        await call.message.edit_text(
+            "Этот черновик уже недоступен. Используйте последнюю карточку черновика.",
+            reply_markup=None,
+        )
+        return
     await state.set_state(UploadStates.editing_steps)
-    await call.message.edit_text("Отправьте шаги приготовления списком. Каждый шаг с новой строки.")
+    await call.message.edit_text(
+        "Отправьте шаги приготовления списком. Каждый шаг с новой строки.",
+        reply_markup=None,
+    )
 
 
-async def _show_updated_draft(message: Message, state: FSMContext) -> None:
+async def _show_updated_draft(
+    message: Message,
+    state: FSMContext,
+    family_id: int,
+    db_user_id: int,
+) -> None:
     data = await state.get_data()
     async with session_maker() as session:
         service = RecipeService(session)
-        category = await service.category_by_id(int(data["category_id"]))
-        parsed = service.parsed_recipe_from_data(data["parsed_recipe"])
+        persisted = await DraftService(session).get_reviewing_draft(
+            draft_id=str(data["draft_id"]),
+            family_id=family_id,
+            user_id=db_user_id,
+        )
+        payload = dict(persisted.payload)
+        category = await service.category_by_id(int(payload["category_id"]))
+        parsed = service.parsed_recipe_from_data(payload["parsed_recipe"])
         if category is None:
             await message.answer("Категория не найдена. Загрузите рецепт заново.", reply_markup=main_menu_keyboard())
             await state.clear()
             return
         draft = service.format_parsed_recipe_draft(category, parsed)
     await state.set_state(UploadStates.reviewing_draft)
-    await message.answer(draft, reply_markup=upload_draft_keyboard())
+    sent = await message.answer(draft, reply_markup=upload_draft_keyboard(persisted.id))
+    await state.update_data(
+        draft_message_chat_id=sent.chat.id,
+        draft_message_id=sent.message_id,
+    )
 
 
 @router.message(UploadStates.editing_title, F.text)
-async def update_draft_title(message: Message, state: FSMContext) -> None:
+async def update_draft_title(
+    message: Message,
+    state: FSMContext,
+    family_id: int,
+    db_user_id: int,
+) -> None:
     data = await state.get_data()
     async with session_maker() as session:
         service = RecipeService(session)
-        parsed = service.parsed_recipe_from_data(data["parsed_recipe"])
+        persisted = await DraftService(session).get_reviewing_draft(
+            str(data["draft_id"]), family_id, db_user_id
+        )
+        payload = dict(persisted.payload)
+        parsed = service.parsed_recipe_from_data(payload["parsed_recipe"])
         service.replace_title(parsed, message.text or "")
-        await state.update_data(parsed_recipe=service.parsed_recipe_to_data(parsed))
-    await _show_updated_draft(message, state)
+        payload["parsed_recipe"] = service.parsed_recipe_to_data(parsed)
+        await DraftService(session).update_draft_payload(
+            str(data["draft_id"]), family_id, db_user_id, payload
+        )
+        await session.commit()
+    await _show_updated_draft(message, state, family_id, db_user_id)
 
 
 @router.message(UploadStates.editing_ingredients, F.text)
-async def update_draft_ingredients(message: Message, state: FSMContext) -> None:
+async def update_draft_ingredients(
+    message: Message,
+    state: FSMContext,
+    family_id: int,
+    db_user_id: int,
+) -> None:
     data = await state.get_data()
     async with session_maker() as session:
         service = RecipeService(session)
-        parsed = service.parsed_recipe_from_data(data["parsed_recipe"])
+        persisted = await DraftService(session).get_reviewing_draft(
+            str(data["draft_id"]), family_id, db_user_id
+        )
+        payload = dict(persisted.payload)
+        parsed = service.parsed_recipe_from_data(payload["parsed_recipe"])
         service.replace_ingredients_from_text(parsed, message.text or "")
-        await state.update_data(parsed_recipe=service.parsed_recipe_to_data(parsed))
-    await _show_updated_draft(message, state)
+        payload["parsed_recipe"] = service.parsed_recipe_to_data(parsed)
+        await DraftService(session).update_draft_payload(
+            str(data["draft_id"]), family_id, db_user_id, payload
+        )
+        await session.commit()
+    await _show_updated_draft(message, state, family_id, db_user_id)
 
 
 @router.message(UploadStates.editing_steps, F.text)
-async def update_draft_steps(message: Message, state: FSMContext) -> None:
+async def update_draft_steps(
+    message: Message,
+    state: FSMContext,
+    family_id: int,
+    db_user_id: int,
+) -> None:
     data = await state.get_data()
     async with session_maker() as session:
         service = RecipeService(session)
-        parsed = service.parsed_recipe_from_data(data["parsed_recipe"])
+        persisted = await DraftService(session).get_reviewing_draft(
+            str(data["draft_id"]), family_id, db_user_id
+        )
+        payload = dict(persisted.payload)
+        parsed = service.parsed_recipe_from_data(payload["parsed_recipe"])
         service.replace_steps_from_text(parsed, message.text or "")
-        await state.update_data(parsed_recipe=service.parsed_recipe_to_data(parsed))
-    await _show_updated_draft(message, state)
+        payload["parsed_recipe"] = service.parsed_recipe_to_data(parsed)
+        await DraftService(session).update_draft_payload(
+            str(data["draft_id"]), family_id, db_user_id, payload
+        )
+        await session.commit()
+    await _show_updated_draft(message, state, family_id, db_user_id)

@@ -274,7 +274,7 @@ def test_fresh_database_upgrades_to_head_without_model_drift(
 
     command.upgrade(config, "head")
 
-    assert _current_revision(config) == _head_revision(config) == "0002_schema_alignment"
+    assert _current_revision(config) == _head_revision(config) == "0003_recipe_drafts"
     assert _named_indexes(database_path) == _model_index_names()
     assert PREVIOUS_SNAPSHOT_DIFFERENCES_FROM_0001["not_null_columns"] <= _not_null_columns(
         database_path
@@ -301,7 +301,7 @@ def test_verified_previous_snapshot_can_be_stamped_then_upgraded_without_data_lo
     command.stamp(config, "0001_initial")
     command.upgrade(config, "head")
 
-    assert _current_revision(config) == "0002_schema_alignment"
+    assert _current_revision(config) == "0003_recipe_drafts"
     assert _named_indexes(database_path) == _model_index_names()
     _assert_populated_fixture(database_path)
     command.check(config)
@@ -417,7 +417,7 @@ def test_startup_revision_check_refuses_outdated_database(
     config = _config(database_path, monkeypatch)
     command.upgrade(config, "0001_initial")
 
-    with pytest.raises(database.DatabaseRevisionError, match="0001_initial.*0002_schema_alignment"):
+    with pytest.raises(database.DatabaseRevisionError, match="0001_initial.*0003_recipe_drafts"):
         database.assert_database_revision(settings.database_url)
 
 
