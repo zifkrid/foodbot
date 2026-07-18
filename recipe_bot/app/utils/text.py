@@ -29,7 +29,6 @@ def normalize_name(value: str) -> str:
     value = re.sub(r"[^a-zа-я0-9\s-]", " ", value)
     value = re.sub(r"\b\d+\b", " ", value)
     value = re.sub(r"\s+", " ", value).strip()
-    value = _normalize_known_product(value)
     value = _drop_measure_words(value)
     value = _normalize_product_phrase(value)
     value = _normalize_known_product(value)
@@ -95,7 +94,6 @@ def _drop_measure_words(value: str) -> str:
         "отваренная",
         "отварной",
         "светлого",
-        "тыквенных",
     }
     words = [word for word in value.split() if word not in words_to_drop]
     return " ".join(words)
