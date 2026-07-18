@@ -1,0 +1,34 @@
+# Local secrets (the Python project lives in recipe_bot/).
+/.env
+/.env.*
+!/\.env.example
+/recipe_bot/.env
+/recipe_bot/.env.*
+!/recipe_bot/.env.example
+
+# Python environments and caches.
+/.venv/
+/recipe_bot/.venv/
+**/__pycache__/
+/.pytest_cache/
+/recipe_bot/.pytest_cache/
+/.mypy_cache/
+/recipe_bot/.mypy_cache/
+/.ruff_cache/
+/recipe_bot/.ruff_cache/
+
+# Runtime data, user uploads, backups, and logs.
+/recipe_bot/data/
+/recipe_bot/uploads/
+/recipe_bot/backups/
+/recipe_bot/logs/
+/recipe_bot/*.db
+/recipe_bot/**/*.db
+/recipe_bot/*.log
+/recipe_bot/**/*.log
+
+# Reserved location for isolated development worktrees.
+/.worktrees/
+
+# Superpowers execution ledger and review handoff files.
+/.superpowers/

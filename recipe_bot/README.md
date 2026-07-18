@@ -1,5 +1,18 @@
 # Family Recipe Telegram Bot
 
+## Security and runtime files
+
+Keep runtime secrets and data outside version control. Copy `.env.example` to the
+untracked `recipe_bot/.env` file and supply deployment values through that file or
+the deployment platform's secret store. SQLite data, uploads, backups, logs, Python
+caches, and local worktrees are intentionally excluded from Git and Docker build
+contexts.
+
+Rotation decision (2026-07-18): the repository owner must rotate the Telegram bot
+token and OpenAI API credential before any production deployment. Status: pending.
+The available checkout has no historical repository or remote to inspect, so past
+VCS/archive exposure cannot be verified.
+
 Telegram-бот для семейной базы рецептов. MVP принимает фото или PDF рецепта, распознает текст через OCR, показывает черновик перед сохранением, сохраняет подтвержденный рецепт в общей семейной базе SQLite и умеет собирать список закупок по плану меню.
 
 ## Возможности
