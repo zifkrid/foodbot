@@ -21,7 +21,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          forbidden_artifacts="$(git ls-files | grep -Ei '(^|/)\.env$|\.db$|(^|/)uploads/.*\.(jpg|jpeg|png|gif|webp|pdf)$|\.log$' || true)"
+          forbidden_artifacts="$(
+            git ls-files \
+              | grep -Ei '(^|/)\.env($|\.)|\.db$|(^|/)uploads/.*\.(jpg|jpeg|png|gif|webp|pdf)$|\.log$' \
+              | grep -Ev '(^|/)\.env\.example$' \
+              || true
+          )"
           if [[ -n "$forbidden_artifacts" ]]; then
             echo "Tracked runtime artifacts are not allowed:"
             echo "$forbidden_artifacts"
