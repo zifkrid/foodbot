@@ -186,19 +186,24 @@ def _create_previous_snapshot(database_path: Path, ddl: str = PREVIOUS_SNAPSHOT_
 def _insert_populated_fixture(database_path: Path) -> None:
     with sqlite3.connect(database_path) as connection:
         connection.execute("PRAGMA foreign_keys=ON")
-        connection.execute("INSERT INTO families (id, title) VALUES (1, 'synthetic family')")
+        connection.execute(
+            "INSERT INTO families (id, title, created_at) "
+            "VALUES (1, 'synthetic family', '2024-01-02 03:04:05')"
+        )
         connection.execute(
             "INSERT INTO categories (id, slug, title, hashtag) "
             "VALUES (1, 'synthetic', 'Synthetic', '#synthetic')"
         )
         connection.execute(
-            "INSERT INTO users (id, telegram_user_id, family_id) VALUES (1, 1001, 1)"
+            "INSERT INTO users (id, telegram_user_id, family_id, created_at) "
+            "VALUES (1, 1001, 1, '2024-02-03 04:05:06')"
         )
         connection.execute(
             "INSERT INTO recipes "
             "(id, family_id, category_id, created_by_user_id, number_in_category, "
-            "title, source_file_path, ocr_text) "
-            "VALUES (1, 1, 1, 1, 1, 'synthetic recipe', 'synthetic.file', 'synthetic ocr')"
+            "title, source_file_path, ocr_text, created_at) "
+            "VALUES (1, 1, 1, 1, 1, 'synthetic recipe', 'synthetic.file', "
+            "'synthetic ocr', '2024-03-04 05:06:07')"
         )
         connection.execute(
             "INSERT INTO ingredient_groups (id, canonical_name) VALUES (1, 'synthetic group')"
@@ -222,19 +227,29 @@ def _assert_populated_fixture(database_path: Path) -> None:
         connection.execute("PRAGMA foreign_keys=ON")
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
         assert connection.execute(
-            "SELECT id, title FROM families"
-        ).fetchall() == [(1, "synthetic family")]
+            "SELECT id, title, created_at FROM families"
+        ).fetchall() == [(1, "synthetic family", "2024-01-02 03:04:05")]
         assert connection.execute(
             "SELECT id, slug, title, hashtag FROM categories"
         ).fetchall() == [(1, "synthetic", "Synthetic", "#synthetic")]
         assert connection.execute(
-            "SELECT id, telegram_user_id, full_name, family_id FROM users"
-        ).fetchall() == [(1, 1001, None, 1)]
+            "SELECT id, telegram_user_id, full_name, family_id, created_at FROM users"
+        ).fetchall() == [(1, 1001, None, 1, "2024-02-03 04:05:06")]
         assert connection.execute(
             "SELECT id, family_id, category_id, created_by_user_id, "
-            "number_in_category, title, source_file_path, ocr_text FROM recipes"
+            "number_in_category, title, source_file_path, ocr_text, created_at FROM recipes"
         ).fetchall() == [
-            (1, 1, 1, 1, 1, "synthetic recipe", "synthetic.file", "synthetic ocr")
+            (
+                1,
+                1,
+                1,
+                1,
+                1,
+                "synthetic recipe",
+                "synthetic.file",
+                "synthetic ocr",
+                "2024-03-04 05:06:07",
+            )
         ]
         assert connection.execute(
             "SELECT id, canonical_name FROM ingredient_groups"
@@ -332,6 +347,17 @@ BEGIN
     SELECT 1;
 END;
 """,
+        PREVIOUS_SNAPSHOT_DDL.replace(
+            "slug VARCHAR(64) NOT NULL,",
+            "slug VARCHAR(64) NOT NULL,\n"
+            "    slug_length INTEGER GENERATED ALWAYS AS (length(slug)) VIRTUAL,",
+            1,
+        ),
+        PREVIOUS_SNAPSHOT_DDL.replace(
+            "CREATE INDEX ix_steps_recipe_id ON steps (recipe_id);",
+            "CREATE INDEX ix_steps_recipe_id "
+            "ON steps (recipe_id COLLATE NOCASE DESC);",
+        ),
     ],
     ids=[
         "missing-default",
@@ -341,6 +367,8 @@ END;
         "unique-constraint-instead-of-index",
         "added-check-constraint",
         "unexpected-trigger",
+        "added-generated-column",
+        "changed-index-collation-and-direction",
     ],
 )
 def test_schema_stamp_gate_rejects_near_match(tmp_path: Path, ddl: str) -> None:

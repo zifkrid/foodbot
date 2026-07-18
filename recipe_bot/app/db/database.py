@@ -93,6 +93,54 @@ def _check_constraints(create_table_sql: str) -> tuple[str, ...]:
     return tuple(sorted(checks))
 
 
+def _top_level_definitions(create_table_sql: str) -> tuple[str, ...]:
+    opening = create_table_sql.find("(")
+    if opening < 0:
+        return ()
+    definitions: list[str] = []
+    depth = 1
+    quote: str | None = None
+    start = opening + 1
+    cursor = start
+    while cursor < len(create_table_sql) and depth:
+        character = create_table_sql[cursor]
+        if quote is not None:
+            if character == quote:
+                if cursor + 1 < len(create_table_sql) and create_table_sql[cursor + 1] == quote:
+                    cursor += 1
+                else:
+                    quote = None
+        elif character in {"'", '"', "`"}:
+            quote = character
+        elif character == "(":
+            depth += 1
+        elif character == ")":
+            depth -= 1
+            if depth == 0:
+                definition = create_table_sql[start:cursor].strip()
+                if definition:
+                    definitions.append(definition)
+                break
+        elif character == "," and depth == 1:
+            definitions.append(create_table_sql[start:cursor].strip())
+            start = cursor + 1
+        cursor += 1
+    if depth:
+        raise DatabaseSchemaError("Could not parse SQLite table definition safely.")
+    return tuple(definitions)
+
+
+def _generated_columns(create_table_sql: str) -> tuple[str, ...]:
+    return tuple(
+        sorted(
+            _normalized_sql(definition)
+            for definition in _top_level_definitions(create_table_sql)
+            if re.search(r"\bGENERATED\s+ALWAYS\s+AS\s*\(", definition, re.IGNORECASE)
+            or re.search(r"\bAS\s*\(", definition, re.IGNORECASE)
+        )
+    )
+
+
 def _sqlite_structure(connection: sqlite3.Connection) -> dict[str, object]:
     table_rows = [
         (row[0], row[1])
@@ -124,16 +172,24 @@ def _sqlite_structure(connection: sqlite3.Connection) -> dict[str, object]:
                 bool(row[3]),
                 _normalized_default(row[4]),
                 row[5],
+                row[6],
             )
-            for row in connection.execute(f'PRAGMA table_info("{quoted}")')
+            for row in connection.execute(f'PRAGMA table_xinfo("{quoted}")')
         )
         indexes = []
         for row in connection.execute(f'PRAGMA index_list("{quoted}")'):
             index_name = row[1]
             index_quoted = index_name.replace('"', '""')
             indexed_columns = tuple(
-                index_row[2]
-                for index_row in connection.execute(f'PRAGMA index_info("{index_quoted}")')
+                (
+                    index_row[0],
+                    index_row[1],
+                    index_row[2],
+                    bool(index_row[3]),
+                    index_row[4],
+                    bool(index_row[5]),
+                )
+                for index_row in connection.execute(f'PRAGMA index_xinfo("{index_quoted}")')
             )
             origin = row[3]
             indexes.append(
@@ -163,6 +219,7 @@ def _sqlite_structure(connection: sqlite3.Connection) -> dict[str, object]:
             "indexes": tuple(sorted(indexes, key=repr)),
             "foreign_keys": foreign_keys,
             "checks": _check_constraints(create_table_sql or ""),
+            "generated_columns": _generated_columns(create_table_sql or ""),
         }
     return structure
 
