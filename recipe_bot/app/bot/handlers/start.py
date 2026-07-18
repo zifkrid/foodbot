@@ -1,8 +1,18 @@
+import asyncio
+from datetime import datetime
+from pathlib import Path
+
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 
 from app.bot.keyboards import main_menu_keyboard
+from app.config import settings
+from app.services.backup_service import (
+    BackupVerificationError,
+    create_verified_backup,
+    sqlite_path_from_url,
+)
 
 router = Router()
 
@@ -42,8 +52,31 @@ async def back_to_main_menu(call: CallbackQuery) -> None:
 
 @router.message(Command("backup"))
 async def backup_command(message: Message) -> None:
+    if message.from_user is None or message.from_user.id != settings.owner_telegram_user_id:
+        await message.answer(
+            "Резервную копию может создавать только владелец семейной базы.",
+            reply_markup=main_menu_keyboard(),
+        )
+        return
+
+    timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    destination = Path("backups") / f"recipes_{timestamp}.db"
+    try:
+        result = await asyncio.to_thread(
+            create_verified_backup,
+            sqlite_path_from_url(settings.database_url),
+            destination,
+        )
+    except (BackupVerificationError, OSError, ValueError) as exc:
+        await message.answer(
+            f"Резервная копия не создана: {exc}",
+            reply_markup=main_menu_keyboard(),
+        )
+        return
+
     await message.answer(
-        "Для backup SQLite скопируйте файл базы данных:\n"
-        "cp data/recipes.db backups/recipes_$(date +%Y-%m-%d_%H-%M).db",
+        f"Проверенная резервная копия создана: {result.destination}\n"
+        f"integrity_check={result.integrity_check}; "
+        f"foreign_key_violations={result.foreign_key_violations}",
         reply_markup=main_menu_keyboard(),
     )

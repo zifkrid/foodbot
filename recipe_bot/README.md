@@ -68,6 +68,7 @@ OPENAI_BASE_URL=
 
 ```bash
 mkdir -p data uploads backups
+python -m alembic upgrade head
 python -m app.main
 ```
 
@@ -113,7 +114,7 @@ OPENAI_BASE_URL=
 - `/edit завтрак 3` - открыть карточку рецепта с кнопками редактирования.
 - `/rename завтрак 3 Новое название` - быстро изменить название рецепта.
 - `/delete` - подсказка по удалению.
-- `/backup` - подсказка для резервной копии.
+- `/backup` - создать проверенную SQLite-копию (только владелец).
 
 ## Навигация по рецептам и плану
 
@@ -289,10 +290,12 @@ OPENAI_BASE_URL=
 mkdir -p data uploads backups
 ```
 
-14. Запустите приложение:
+14. Соберите образ, примените Alembic-миграции и запустите приложение:
 
 ```bash
-docker compose up -d --build
+docker compose build
+docker compose run --rm bot python -m alembic upgrade head
+docker compose up -d
 ```
 
 15. Посмотрите логи:
@@ -325,7 +328,8 @@ docker compose up -d --build
 20. Сделайте backup базы данных SQLite:
 
 ```bash
-cp data/recipes.db backups/recipes_$(date +%Y-%m-%d_%H-%M).db
+docker compose run --rm bot python -m app.services.backup_service \
+  data/recipes.db backups/recipes_$(date +%Y-%m-%d_%H-%M).db
 ```
 
 21. Восстановите backup:
@@ -345,10 +349,10 @@ crontab -e
 Добавьте строку:
 
 ```cron
-0 3 * * * cd /root/recipe_bot && mkdir -p backups && cp data/recipes.db backups/recipes_$(date +\%Y-\%m-\%d_\%H-\%M).db && find backups -name 'recipes_*.db' -type f -mtime +14 -delete
+0 3 * * * cd /root/recipe_bot && mkdir -p backups && docker compose run --rm bot python -m app.services.backup_service data/recipes.db backups/recipes_$(date +\%Y-\%m-\%d_\%H-\%M).db && find backups -name 'recipes_*.db' -type f -mtime +14 -delete
 ```
 
-Так cron будет ежедневно копировать `recipes.db` в `backups`, хранить последние 14 дней и удалять старые backup-файлы. Для полной защиты также копируйте папку `uploads`.
+Так cron будет ежедневно создавать и проверять online backup `recipes.db`, хранить последние 14 дней и удалять старые backup-файлы. Для полной защиты также копируйте папку `uploads`.
 
 23. Проверьте состояние контейнера:
 

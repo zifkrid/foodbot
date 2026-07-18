@@ -60,15 +60,13 @@ mkdir -p backups
 Сделайте backup SQLite-базы:
 
 ```bash
-sqlite3 data/recipes.db ".backup 'backups/recipes_before_update_$(date +%Y-%m-%d_%H-%M).db'"
+backup="backups/recipes_before_update_$(date +%Y-%m-%d_%H-%M).db"
+sqlite3 data/recipes.db ".backup '$backup'"
+test "$(sqlite3 -readonly "$backup" "PRAGMA integrity_check;")" = "ok"
+test -z "$(sqlite3 -readonly "$backup" "PRAGMA foreign_key_check;")"
 ```
 
-Если `sqlite3` не установлен:
-
-```bash
-sudo apt update
-sudo apt install -y sqlite3
-```
+Это bootstrap-процедура для обновления со старой версии, в образе которой еще может не быть `backup_service`. Обе read-only проверки обязаны завершиться с кодом `0`. Если `sqlite3` не установлен, сначала выполните `sudo apt update && sudo apt install -y sqlite3`. Не используйте `cp` для копирования работающей SQLite-базы.
 
 Сделайте backup загруженных файлов:
 
@@ -234,17 +232,36 @@ docker compose up -d
 
 ## 9. Если изменена структура базы данных
 
-Сейчас приложение создает таблицы автоматически через SQLAlchemy `Base.metadata.create_all`. Это подходит для первого запуска и добавления новых таблиц, но не заменяет полноценные миграции при изменении существующих колонок или переносе данных.
+Приложение не использует `Base.metadata.create_all` как production-upgrade. Перед polling оно только проверяет Alembic revision и отказывается запускаться на unversioned или устаревшей базе.
 
 Если релиз содержит Alembic-миграции, порядок должен быть таким:
 
 ```bash
 docker compose down
-sqlite3 data/recipes.db ".backup 'backups/recipes_before_migration_$(date +%Y-%m-%d_%H-%M).db'"
 docker compose build
-docker compose run --rm bot alembic upgrade head
+docker compose run --rm bot python -m app.services.backup_service \
+  data/recipes.db "backups/recipes_before_migration_$(date +%Y-%m-%d_%H-%M).db"
+docker compose run --rm bot python -m alembic upgrade head
 docker compose up -d
 ```
+
+Для существующей unversioned-базы stamp разрешен только через операторский gate:
+
+```bash
+docker compose down
+docker compose build
+docker compose run --rm bot python -m app.services.backup_service \
+  data/recipes.db "backups/recipes_before_baseline_$(date +%Y-%m-%d_%H-%M).db"
+docker compose run --rm bot python -c \
+  "from app.config import settings; from app.db.database import assert_schema_matches_models; assert_schema_matches_models(settings.database_url)"
+docker compose run --rm bot python -m alembic stamp 0001_initial
+docker compose run --rm bot python -m alembic upgrade head
+docker compose run --rm bot python -m alembic current
+docker compose run --rm bot python -m alembic check
+docker compose up -d
+```
+
+Не выполняйте `stamp`, если verified backup или точное сравнение схемы завершилось ошибкой. `stamp` не изменяет структуру и не исправляет несовместимую базу.
 
 После миграции:
 
@@ -333,7 +350,10 @@ git checkout main
 
 ```bash
 docker compose down
-sqlite3 data/recipes.db ".backup 'backups/recipes_before_update_$(date +%Y-%m-%d_%H-%M).db'"
+backup="backups/recipes_before_update_$(date +%Y-%m-%d_%H-%M).db"
+sqlite3 data/recipes.db ".backup '$backup'"
+test "$(sqlite3 -readonly "$backup" "PRAGMA integrity_check;")" = "ok"
+test -z "$(sqlite3 -readonly "$backup" "PRAGMA foreign_key_check;")"
 cp .env "backups/env_before_update_$(date +%Y-%m-%d_%H-%M)"
 docker compose up -d --build
 docker compose logs --tail=200
@@ -346,10 +366,14 @@ docker compose logs --tail=200
 ```bash
 cd /opt/foodbot/recipe_bot
 sudo systemctl stop foodbot
-sqlite3 data/recipes.db ".backup 'backups/recipes_before_update_$(date +%Y-%m-%d_%H-%M).db'"
+backup="backups/recipes_before_update_$(date +%Y-%m-%d_%H-%M).db"
+sqlite3 data/recipes.db ".backup '$backup'"
+test "$(sqlite3 -readonly "$backup" "PRAGMA integrity_check;")" = "ok"
+test -z "$(sqlite3 -readonly "$backup" "PRAGMA foreign_key_check;")"
 git pull
 source .venv/bin/activate
 pip install -r requirements.txt
+python -m alembic upgrade head
 sudo systemctl start foodbot
 sudo systemctl status foodbot --no-pager
 journalctl -u foodbot -n 200 --no-pager
@@ -369,7 +393,10 @@ sudo apt install -y tesseract-ocr tesseract-ocr-rus poppler-utils
 ```bash
 cd /opt/foodbot/recipe_bot
 docker compose ps
-sqlite3 data/recipes.db ".backup 'backups/recipes_before_update_$(date +%Y-%m-%d_%H-%M).db'"
+backup="backups/recipes_before_update_$(date +%Y-%m-%d_%H-%M).db"
+sqlite3 data/recipes.db ".backup '$backup'"
+test "$(sqlite3 -readonly "$backup" "PRAGMA integrity_check;")" = "ok"
+test -z "$(sqlite3 -readonly "$backup" "PRAGMA foreign_key_check;")"
 git pull
 diff -u .env.example .env
 docker compose up -d --build
@@ -391,4 +418,3 @@ docker compose logs --tail=200
 - Новый функционал проверен вручную.
 - Старые ключевые сценарии не сломаны.
 - Есть понятный commit/hash для rollback.
-

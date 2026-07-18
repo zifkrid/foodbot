@@ -50,7 +50,7 @@ Debian 12 - хороший базовый вариант для небольшо
 - Docker Compose service `bot`.
 - Постоянные данные в директориях `data`, `uploads`, `backups`.
 
-База SQLite создается автоматически при запуске приложения. Отдельно запускать Alembic-миграции для первого старта не требуется.
+Схема SQLite создается и обновляется только через Alembic. При запуске приложение проверяет revision и отказывается начинать polling, если база не находится на `head`.
 
 ## 4. Системные пакеты на VPS
 
@@ -271,10 +271,12 @@ mkdir -p data uploads backups
 
 ## 8. Запуск через Docker Compose
 
-Соберите и запустите контейнер:
+Соберите образ, создайте схему через Alembic и только затем запустите контейнер:
 
 ```bash
-docker compose up -d --build
+docker compose build
+docker compose run --rm bot python -m alembic upgrade head
+docker compose up -d
 ```
 
 Проверьте статус:
@@ -372,20 +374,16 @@ docker compose up -d
 - `uploads/` - исходные изображения и PDF;
 - `.env` - настройки и секреты.
 
-Ручной backup:
+Проверенный online backup (команда использует SQLite Online Backup API, затем открывает копию read-only и запускает `integrity_check` и `foreign_key_check`):
 
 ```bash
 mkdir -p backups
-cp data/recipes.db "backups/recipes_$(date +%Y-%m-%d_%H-%M).db"
+docker compose run --rm bot python -m app.services.backup_service \
+  data/recipes.db "backups/recipes_$(date +%Y-%m-%d_%H-%M).db"
 tar -czf "backups/uploads_$(date +%Y-%m-%d_%H-%M).tar.gz" uploads
 ```
 
-Для более корректного SQLite backup при работающем боте можно использовать временный контейнер с `sqlite3` или установить `sqlite3` на хост:
-
-```bash
-sudo apt install -y sqlite3
-sqlite3 data/recipes.db ".backup 'backups/recipes_$(date +%Y-%m-%d_%H-%M).db'"
-```
+Не копируйте работающий `recipes.db` через `cp`: при WAL или активной транзакции такая копия не является доказанным restore-артефактом.
 
 Cron backup каждый день в 03:00:
 
@@ -396,7 +394,7 @@ crontab -e
 Добавьте строку, заменив путь на фактический путь проекта:
 
 ```cron
-0 3 * * * cd /opt/foodbot/recipe_bot && mkdir -p backups && sqlite3 data/recipes.db ".backup 'backups/recipes_$(date +\%Y-\%m-\%d_\%H-\%M).db'" && tar -czf "backups/uploads_$(date +\%Y-\%m-\%d_\%H-\%M).tar.gz" uploads && find backups -type f -mtime +30 -delete
+0 3 * * * cd /opt/foodbot/recipe_bot && mkdir -p backups && docker compose run --rm bot python -m app.services.backup_service data/recipes.db "backups/recipes_$(date +\%Y-\%m-\%d_\%H-\%M).db" && tar -czf "backups/uploads_$(date +\%Y-\%m-\%d_\%H-\%M).tar.gz" uploads && find backups -type f -mtime +30 -delete
 ```
 
 Храните копии не только на этом же VPS. Минимум раз в несколько дней выгружайте `backups/` на локальный компьютер, S3-совместимое хранилище или другой сервер.
@@ -450,6 +448,7 @@ source .venv/bin/activate
 pip install --upgrade pip
 pip install -r requirements.txt
 mkdir -p data uploads backups
+python -m alembic upgrade head
 python -m app.main
 ```
 
@@ -559,4 +558,3 @@ docker compose logs --tail=200
 ```
 
 Также убедитесь, что VPS имеет исходящий доступ в интернет и токен в `.env` актуален.
-
