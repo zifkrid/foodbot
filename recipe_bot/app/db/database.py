@@ -55,17 +55,67 @@ def _normalized_default(value: object) -> str | None:
     return normalized
 
 
+def _normalized_sql(value: str) -> str:
+    return re.sub(r"\s+", " ", value.strip()).upper()
+
+
+def _check_constraints(create_table_sql: str) -> tuple[str, ...]:
+    checks: list[str] = []
+    upper_sql = create_table_sql.upper()
+    position = 0
+    while True:
+        match = re.search(r"\bCHECK\s*\(", upper_sql[position:])
+        if match is None:
+            break
+        opening = position + match.end() - 1
+        depth = 1
+        quote: str | None = None
+        cursor = opening + 1
+        while cursor < len(create_table_sql) and depth:
+            character = create_table_sql[cursor]
+            if quote is not None:
+                if character == quote:
+                    if cursor + 1 < len(create_table_sql) and create_table_sql[cursor + 1] == quote:
+                        cursor += 1
+                    else:
+                        quote = None
+            elif character in {"'", '"'}:
+                quote = character
+            elif character == "(":
+                depth += 1
+            elif character == ")":
+                depth -= 1
+            cursor += 1
+        if depth:
+            raise DatabaseSchemaError("Could not parse SQLite CHECK constraint safely.")
+        checks.append(_normalized_sql(create_table_sql[opening + 1 : cursor - 1]))
+        position = cursor
+    return tuple(sorted(checks))
+
+
 def _sqlite_structure(connection: sqlite3.Connection) -> dict[str, object]:
-    tables = [
-        row[0]
+    table_rows = [
+        (row[0], row[1])
         for row in connection.execute(
-            "SELECT name FROM sqlite_master "
+            "SELECT name, sql FROM sqlite_master "
             "WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
         )
         if row[0] != "alembic_version"
     ]
+    tables = [row[0] for row in table_rows]
     structure: dict[str, object] = {"tables": tuple(tables)}
-    for table in tables:
+    structure["triggers"] = tuple(
+        (
+            row[0],
+            row[1],
+            _normalized_sql(row[2] or ""),
+        )
+        for row in connection.execute(
+            "SELECT name, tbl_name, sql FROM sqlite_master "
+            "WHERE type='trigger' ORDER BY name"
+        )
+    )
+    for table, create_table_sql in table_rows:
         quoted = table.replace('"', '""')
         columns = tuple(
             (
@@ -112,6 +162,7 @@ def _sqlite_structure(connection: sqlite3.Connection) -> dict[str, object]:
             "columns": columns,
             "indexes": tuple(sorted(indexes, key=repr)),
             "foreign_keys": foreign_keys,
+            "checks": _check_constraints(create_table_sql or ""),
         }
     return structure
 
@@ -130,6 +181,14 @@ def _expected_sqlite_structure() -> dict[str, object]:
 
 
 def assert_database_revision(database_url: str) -> None:
+    url = make_url(database_url)
+    if url.get_backend_name() == "sqlite" and url.database != ":memory:":
+        if not url.database:
+            raise DatabaseRevisionError("SQLite database path is missing.")
+        database_path = Path(url.database).resolve()
+        if not database_path.is_file():
+            raise DatabaseRevisionError(f"SQLite database does not exist: {database_path}")
+
     config = _migration_config(database_url)
     expected_heads = set(ScriptDirectory.from_config(config).get_heads())
     sync_engine = create_engine(_sync_database_url(database_url))

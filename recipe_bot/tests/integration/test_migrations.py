@@ -219,17 +219,36 @@ def _insert_populated_fixture(database_path: Path) -> None:
 
 def _assert_populated_fixture(database_path: Path) -> None:
     with sqlite3.connect(database_path) as connection:
-        for table in (
-            "families",
-            "categories",
-            "users",
-            "recipes",
-            "ingredient_groups",
-            "ingredient_aliases",
-            "ingredients",
-            "steps",
-        ):
-            assert connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone() == (1,)
+        connection.execute("PRAGMA foreign_keys=ON")
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert connection.execute(
+            "SELECT id, title FROM families"
+        ).fetchall() == [(1, "synthetic family")]
+        assert connection.execute(
+            "SELECT id, slug, title, hashtag FROM categories"
+        ).fetchall() == [(1, "synthetic", "Synthetic", "#synthetic")]
+        assert connection.execute(
+            "SELECT id, telegram_user_id, full_name, family_id FROM users"
+        ).fetchall() == [(1, 1001, None, 1)]
+        assert connection.execute(
+            "SELECT id, family_id, category_id, created_by_user_id, "
+            "number_in_category, title, source_file_path, ocr_text FROM recipes"
+        ).fetchall() == [
+            (1, 1, 1, 1, 1, "synthetic recipe", "synthetic.file", "synthetic ocr")
+        ]
+        assert connection.execute(
+            "SELECT id, canonical_name FROM ingredient_groups"
+        ).fetchall() == [(1, "synthetic group")]
+        assert connection.execute(
+            "SELECT id, alias, group_id FROM ingredient_aliases"
+        ).fetchall() == [(1, "alias", 1)]
+        assert connection.execute(
+            "SELECT id, recipe_id, position, raw_text, name, normalized_name, amount, unit "
+            "FROM ingredients"
+        ).fetchall() == [(1, 1, 1, "raw", "name", "normalized", None, None)]
+        assert connection.execute(
+            "SELECT id, recipe_id, position, text FROM steps"
+        ).fetchall() == [(1, 1, 1, "step")]
 
 
 def test_fresh_database_upgrades_to_head_without_model_drift(
@@ -300,6 +319,19 @@ def test_verified_previous_snapshot_can_be_stamped_then_upgraded_without_data_lo
             "slug VARCHAR(64) NOT NULL UNIQUE,",
             1,
         ).replace("CREATE UNIQUE INDEX ix_categories_slug ON categories (slug);", ""),
+        PREVIOUS_SNAPSHOT_DDL.replace(
+            "title VARCHAR(64) NOT NULL,",
+            "title VARCHAR(64) NOT NULL CHECK (length(title) > 0),",
+            1,
+        ),
+        PREVIOUS_SNAPSHOT_DDL
+        + """
+CREATE TRIGGER unexpected_recipe_trigger
+AFTER INSERT ON recipes
+BEGIN
+    SELECT 1;
+END;
+""",
     ],
     ids=[
         "missing-default",
@@ -307,6 +339,8 @@ def test_verified_previous_snapshot_can_be_stamped_then_upgraded_without_data_lo
         "missing-index",
         "altered-foreign-key",
         "unique-constraint-instead-of-index",
+        "added-check-constraint",
+        "unexpected-trigger",
     ],
 )
 def test_schema_stamp_gate_rejects_near_match(tmp_path: Path, ddl: str) -> None:
@@ -377,3 +411,14 @@ def test_startup_revision_check_refuses_unversioned_database(tmp_path: Path) -> 
         database.assert_database_revision(
             f"sqlite+aiosqlite:///{database_path.as_posix()}"
         )
+
+
+def test_startup_revision_check_missing_path_is_read_only(tmp_path: Path) -> None:
+    database_path = tmp_path / "missing-runtime.db"
+
+    with pytest.raises(database.DatabaseRevisionError, match="does not exist"):
+        database.assert_database_revision(
+            f"sqlite+aiosqlite:///{database_path.as_posix()}"
+        )
+
+    assert not database_path.exists()

@@ -67,6 +67,7 @@ OPENAI_BASE_URL=
 5. Создайте директории и запустите:
 
 ```bash
+set -euo pipefail
 mkdir -p data uploads backups
 python -m alembic upgrade head
 python -m app.main
@@ -81,6 +82,7 @@ pytest
 Docker:
 
 ```bash
+set -euo pipefail
 docker compose build
 docker compose run --rm bot python -m alembic upgrade head
 docker compose up -d
@@ -295,6 +297,7 @@ mkdir -p data uploads backups
 14. Соберите образ, примените Alembic-миграции и запустите приложение:
 
 ```bash
+set -euo pipefail
 docker compose build
 docker compose run --rm bot python -m alembic upgrade head
 docker compose up -d
@@ -332,6 +335,7 @@ git pull
 20. Сделайте backup базы данных SQLite:
 
 ```bash
+set -euo pipefail
 docker compose run --rm bot python -m app.services.backup_service \
   data/recipes.db backups/recipes_$(date +%Y-%m-%d_%H-%M).db
 ```

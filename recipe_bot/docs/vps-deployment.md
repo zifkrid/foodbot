@@ -274,6 +274,7 @@ mkdir -p data uploads backups
 Соберите образ, создайте схему через Alembic и только затем запустите контейнер:
 
 ```bash
+set -euo pipefail
 docker compose build
 docker compose run --rm bot python -m alembic upgrade head
 docker compose up -d
@@ -379,6 +380,7 @@ docker compose up -d
 Проверенный online backup (команда использует SQLite Online Backup API, затем открывает копию read-only и запускает `integrity_check` и `foreign_key_check`):
 
 ```bash
+set -euo pipefail
 mkdir -p backups
 docker compose run --rm bot python -m app.services.backup_service \
   data/recipes.db "backups/recipes_$(date +%Y-%m-%d_%H-%M).db"
@@ -444,6 +446,7 @@ sudo apt install -y python3 python3-venv python3-pip git tesseract-ocr tesseract
 Установка зависимостей:
 
 ```bash
+set -euo pipefail
 cd /opt/foodbot/recipe_bot
 python3 -m venv .venv
 source .venv/bin/activate

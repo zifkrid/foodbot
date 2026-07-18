@@ -60,6 +60,7 @@ mkdir -p backups
 Сделайте backup SQLite-базы:
 
 ```bash
+set -euo pipefail
 backup="backups/recipes_before_update_$(date +%Y-%m-%d_%H-%M).db"
 sqlite3 data/recipes.db ".backup '$backup'"
 test "$(sqlite3 -readonly "$backup" "PRAGMA integrity_check;")" = "ok"
@@ -154,6 +155,7 @@ chmod 600 .env
 После verified backup из раздела 3 стандартная последовательность обновления:
 
 ```bash
+set -euo pipefail
 docker compose build
 docker compose run --rm bot python -m alembic upgrade head
 docker compose up -d
@@ -241,6 +243,7 @@ docker compose up -d
 Если релиз содержит Alembic-миграции, порядок должен быть таким:
 
 ```bash
+set -euo pipefail
 docker compose down
 docker compose build
 docker compose run --rm bot python -m app.services.backup_service \
@@ -252,6 +255,7 @@ docker compose up -d
 Для существующей unversioned-базы stamp разрешен только через операторский gate:
 
 ```bash
+set -euo pipefail
 docker compose down
 docker compose build
 docker compose run --rm bot python -m app.services.backup_service \
@@ -308,6 +312,7 @@ docker compose logs --tail=200
 Остановите контейнер:
 
 ```bash
+set -euo pipefail
 docker compose down
 ```
 
@@ -353,6 +358,7 @@ git checkout main
 Команды:
 
 ```bash
+set -euo pipefail
 docker compose down
 backup="backups/recipes_before_update_$(date +%Y-%m-%d_%H-%M).db"
 sqlite3 data/recipes.db ".backup '$backup'"
@@ -370,6 +376,7 @@ docker compose logs --tail=200
 Если бот запущен через systemd и `.venv`:
 
 ```bash
+set -euo pipefail
 cd /opt/foodbot/recipe_bot
 sudo systemctl stop foodbot
 backup="backups/recipes_before_update_$(date +%Y-%m-%d_%H-%M).db"
@@ -397,6 +404,7 @@ sudo apt install -y tesseract-ocr tesseract-ocr-rus poppler-utils
 Для небольшого обновления без миграций:
 
 ```bash
+set -euo pipefail
 cd /opt/foodbot/recipe_bot
 docker compose ps
 backup="backups/recipes_before_update_$(date +%Y-%m-%d_%H-%M).db"
