@@ -15,9 +15,80 @@ from app.db.models import Base
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
-# Read-only structural evidence from the ignored pre-migration snapshot. These
-# are the model-aligned differences from 0001_initial; no application rows were
-# queried or copied into this fixture.
+PREVIOUS_SNAPSHOT_DDL = """
+CREATE TABLE families (
+    id INTEGER NOT NULL PRIMARY KEY,
+    title VARCHAR(255) NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    UNIQUE (title)
+);
+CREATE TABLE categories (
+    id INTEGER NOT NULL PRIMARY KEY,
+    slug VARCHAR(64) NOT NULL,
+    title VARCHAR(64) NOT NULL,
+    hashtag VARCHAR(64) NOT NULL,
+    UNIQUE (hashtag)
+);
+CREATE UNIQUE INDEX ix_categories_slug ON categories (slug);
+CREATE TABLE ingredient_groups (
+    id INTEGER NOT NULL PRIMARY KEY,
+    canonical_name VARCHAR(255) NOT NULL
+);
+CREATE UNIQUE INDEX ix_ingredient_groups_canonical_name
+    ON ingredient_groups (canonical_name);
+CREATE TABLE users (
+    id INTEGER NOT NULL PRIMARY KEY,
+    telegram_user_id INTEGER NOT NULL,
+    full_name VARCHAR(255),
+    family_id INTEGER NOT NULL REFERENCES families (id),
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+);
+CREATE UNIQUE INDEX ix_users_telegram_user_id ON users (telegram_user_id);
+CREATE INDEX ix_users_family_id ON users (family_id);
+CREATE TABLE recipes (
+    id INTEGER NOT NULL PRIMARY KEY,
+    family_id INTEGER NOT NULL REFERENCES families (id),
+    category_id INTEGER NOT NULL REFERENCES categories (id),
+    created_by_user_id INTEGER NOT NULL REFERENCES users (id),
+    number_in_category INTEGER NOT NULL,
+    title VARCHAR(255) NOT NULL,
+    source_file_path TEXT NOT NULL,
+    ocr_text TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    UNIQUE (family_id, category_id, number_in_category)
+);
+CREATE INDEX ix_recipes_family_id ON recipes (family_id);
+CREATE INDEX ix_recipes_category_id ON recipes (category_id);
+CREATE TABLE ingredient_aliases (
+    id INTEGER NOT NULL PRIMARY KEY,
+    alias VARCHAR(255) NOT NULL,
+    group_id INTEGER NOT NULL REFERENCES ingredient_groups (id)
+);
+CREATE UNIQUE INDEX ix_ingredient_aliases_alias ON ingredient_aliases (alias);
+CREATE TABLE ingredients (
+    id INTEGER NOT NULL PRIMARY KEY,
+    recipe_id INTEGER NOT NULL REFERENCES recipes (id),
+    position INTEGER NOT NULL,
+    raw_text TEXT NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    normalized_name VARCHAR(255) NOT NULL,
+    amount FLOAT,
+    unit VARCHAR(32)
+);
+CREATE INDEX ix_ingredients_recipe_id ON ingredients (recipe_id);
+CREATE INDEX ix_ingredients_name ON ingredients (name);
+CREATE INDEX ix_ingredients_normalized_name ON ingredients (normalized_name);
+CREATE TABLE steps (
+    id INTEGER NOT NULL PRIMARY KEY,
+    recipe_id INTEGER NOT NULL REFERENCES recipes (id),
+    position INTEGER NOT NULL,
+    text TEXT NOT NULL
+);
+CREATE INDEX ix_steps_recipe_id ON steps (recipe_id);
+"""
+
+# Read-only structural evidence from the ignored pre-migration snapshot. No
+# application rows were queried or copied into this fixture.
 PREVIOUS_SNAPSHOT_DIFFERENCES_FROM_0001 = {
     "not_null_columns": {
         ("families", "created_at"),
@@ -36,6 +107,12 @@ PREVIOUS_SNAPSHOT_DIFFERENCES_FROM_0001 = {
         "ix_steps_recipe_id",
         "ix_users_family_id",
         "ix_users_telegram_user_id",
+    },
+    "unique_index_not_constraint": {
+        ("categories", "slug"),
+        ("ingredient_aliases", "alias"),
+        ("ingredient_groups", "canonical_name"),
+        ("users", "telegram_user_id"),
     },
 }
 
@@ -101,6 +178,60 @@ def _model_index_names() -> set[str]:
     }
 
 
+def _create_previous_snapshot(database_path: Path, ddl: str = PREVIOUS_SNAPSHOT_DDL) -> None:
+    with sqlite3.connect(database_path) as connection:
+        connection.executescript(ddl)
+
+
+def _insert_populated_fixture(database_path: Path) -> None:
+    with sqlite3.connect(database_path) as connection:
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute("INSERT INTO families (id, title) VALUES (1, 'synthetic family')")
+        connection.execute(
+            "INSERT INTO categories (id, slug, title, hashtag) "
+            "VALUES (1, 'synthetic', 'Synthetic', '#synthetic')"
+        )
+        connection.execute(
+            "INSERT INTO users (id, telegram_user_id, family_id) VALUES (1, 1001, 1)"
+        )
+        connection.execute(
+            "INSERT INTO recipes "
+            "(id, family_id, category_id, created_by_user_id, number_in_category, "
+            "title, source_file_path, ocr_text) "
+            "VALUES (1, 1, 1, 1, 1, 'synthetic recipe', 'synthetic.file', 'synthetic ocr')"
+        )
+        connection.execute(
+            "INSERT INTO ingredient_groups (id, canonical_name) VALUES (1, 'synthetic group')"
+        )
+        connection.execute(
+            "INSERT INTO ingredient_aliases (id, alias, group_id) VALUES (1, 'alias', 1)"
+        )
+        connection.execute(
+            "INSERT INTO ingredients "
+            "(id, recipe_id, position, raw_text, name, normalized_name) "
+            "VALUES (1, 1, 1, 'raw', 'name', 'normalized')"
+        )
+        connection.execute(
+            "INSERT INTO steps (id, recipe_id, position, text) VALUES (1, 1, 1, 'step')"
+        )
+        connection.commit()
+
+
+def _assert_populated_fixture(database_path: Path) -> None:
+    with sqlite3.connect(database_path) as connection:
+        for table in (
+            "families",
+            "categories",
+            "users",
+            "recipes",
+            "ingredient_groups",
+            "ingredient_aliases",
+            "ingredients",
+            "steps",
+        ):
+            assert connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone() == (1,)
+
+
 def test_fresh_database_upgrades_to_head_without_model_drift(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -111,7 +242,9 @@ def test_fresh_database_upgrades_to_head_without_model_drift(
 
     assert _current_revision(config) == _head_revision(config) == "0002_schema_alignment"
     assert _named_indexes(database_path) == _model_index_names()
-    assert PREVIOUS_SNAPSHOT_DIFFERENCES_FROM_0001["not_null_columns"] <= _not_null_columns(database_path)
+    assert PREVIOUS_SNAPSHOT_DIFFERENCES_FROM_0001["not_null_columns"] <= _not_null_columns(
+        database_path
+    )
     command.check(config)
 
 
@@ -121,13 +254,8 @@ def test_verified_previous_snapshot_can_be_stamped_then_upgraded_without_data_lo
     database_path = tmp_path / "previous-snapshot.db"
     backup_path = tmp_path / "previous-snapshot.verified.db"
     config = _config(database_path, monkeypatch)
-    engine = create_engine(config.get_main_option("sqlalchemy.url"))
-    try:
-        Base.metadata.create_all(engine)
-        with engine.begin() as connection:
-            connection.execute(Base.metadata.tables["families"].insert().values(title="synthetic marker"))
-    finally:
-        engine.dispose()
+    _create_previous_snapshot(database_path)
+    _insert_populated_fixture(database_path)
 
     assert _named_indexes(database_path) == PREVIOUS_SNAPSHOT_DIFFERENCES_FROM_0001["indexes"]
     backup_module = __import__("app.services.backup_service", fromlist=["create_verified_backup"])
@@ -141,10 +269,82 @@ def test_verified_previous_snapshot_can_be_stamped_then_upgraded_without_data_lo
 
     assert _current_revision(config) == "0002_schema_alignment"
     assert _named_indexes(database_path) == _model_index_names()
-    with sqlite3.connect(database_path) as connection:
-        assert connection.execute(
-            "SELECT COUNT(*) FROM families WHERE title = ?", ("synthetic marker",)
-        ).fetchone() == (1,)
+    _assert_populated_fixture(database_path)
+    command.check(config)
+
+
+@pytest.mark.parametrize(
+    "ddl",
+    [
+        PREVIOUS_SNAPSHOT_DDL.replace(
+            "created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL",
+            "created_at DATETIME NOT NULL",
+            1,
+        ),
+        PREVIOUS_SNAPSHOT_DDL.replace(
+            "created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL",
+            "created_at DATETIME DEFAULT 'changed' NOT NULL",
+            1,
+        ),
+        PREVIOUS_SNAPSHOT_DDL.replace(
+            "CREATE INDEX ix_steps_recipe_id ON steps (recipe_id);",
+            "",
+        ),
+        PREVIOUS_SNAPSHOT_DDL.replace(
+            "family_id INTEGER NOT NULL REFERENCES families (id)",
+            "family_id INTEGER NOT NULL REFERENCES categories (id)",
+            1,
+        ),
+        PREVIOUS_SNAPSHOT_DDL.replace(
+            "slug VARCHAR(64) NOT NULL,",
+            "slug VARCHAR(64) NOT NULL UNIQUE,",
+            1,
+        ).replace("CREATE UNIQUE INDEX ix_categories_slug ON categories (slug);", ""),
+    ],
+    ids=[
+        "missing-default",
+        "changed-default",
+        "missing-index",
+        "altered-foreign-key",
+        "unique-constraint-instead-of-index",
+    ],
+)
+def test_schema_stamp_gate_rejects_near_match(tmp_path: Path, ddl: str) -> None:
+    database_path = tmp_path / "near-match.db"
+    _create_previous_snapshot(database_path, ddl)
+
+    with pytest.raises(database.DatabaseSchemaError, match="structural"):
+        database.assert_schema_matches_models(
+            f"sqlite+aiosqlite:///{database_path.as_posix()}"
+        )
+
+
+def test_schema_stamp_gate_missing_path_is_read_only(tmp_path: Path) -> None:
+    database_path = tmp_path / "missing.db"
+
+    with pytest.raises(database.DatabaseSchemaError, match="does not exist"):
+        database.assert_schema_matches_models(
+            f"sqlite+aiosqlite:///{database_path.as_posix()}"
+        )
+
+    assert not database_path.exists()
+
+
+def test_populated_0001_upgrade_downgrade_reupgrade_preserves_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database_path = tmp_path / "roundtrip.db"
+    config = _config(database_path, monkeypatch)
+    command.upgrade(config, "0001_initial")
+    _insert_populated_fixture(database_path)
+
+    command.upgrade(config, "head")
+    _assert_populated_fixture(database_path)
+    command.downgrade(config, "0001_initial")
+    _assert_populated_fixture(database_path)
+    command.upgrade(config, "head")
+
+    _assert_populated_fixture(database_path)
     command.check(config)
 
 
@@ -167,3 +367,13 @@ def test_startup_revision_check_accepts_head_database(
     command.upgrade(config, "head")
 
     database.assert_database_revision(settings.database_url)
+
+
+def test_startup_revision_check_refuses_unversioned_database(tmp_path: Path) -> None:
+    database_path = tmp_path / "unversioned.db"
+    _create_previous_snapshot(database_path)
+
+    with pytest.raises(database.DatabaseRevisionError, match="unversioned"):
+        database.assert_database_revision(
+            f"sqlite+aiosqlite:///{database_path.as_posix()}"
+        )

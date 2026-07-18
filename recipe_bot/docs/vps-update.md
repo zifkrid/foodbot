@@ -151,11 +151,15 @@ chmod 600 .env
 
 ## 6. Обновление через Docker Compose
 
-Стандартная команда обновления:
+После verified backup из раздела 3 стандартная последовательность обновления:
 
 ```bash
-docker compose up -d --build
+docker compose build
+docker compose run --rm bot python -m alembic upgrade head
+docker compose up -d
 ```
+
+Для unversioned-базы сначала обязателен операторский stamp gate из раздела 9.
 
 Эта команда:
 
@@ -355,7 +359,9 @@ sqlite3 data/recipes.db ".backup '$backup'"
 test "$(sqlite3 -readonly "$backup" "PRAGMA integrity_check;")" = "ok"
 test -z "$(sqlite3 -readonly "$backup" "PRAGMA foreign_key_check;")"
 cp .env "backups/env_before_update_$(date +%Y-%m-%d_%H-%M)"
-docker compose up -d --build
+docker compose build
+docker compose run --rm bot python -m alembic upgrade head
+docker compose up -d
 docker compose logs --tail=200
 ```
 
@@ -399,7 +405,9 @@ test "$(sqlite3 -readonly "$backup" "PRAGMA integrity_check;")" = "ok"
 test -z "$(sqlite3 -readonly "$backup" "PRAGMA foreign_key_check;")"
 git pull
 diff -u .env.example .env
-docker compose up -d --build
+docker compose build
+docker compose run --rm bot python -m alembic upgrade head
+docker compose up -d
 docker compose logs --tail=200
 ```
 

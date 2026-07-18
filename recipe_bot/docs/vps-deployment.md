@@ -332,8 +332,10 @@ docker compose logs --tail=200
 
 ```bash
 git pull
-docker compose up -d --build
 ```
+
+После `git pull` не запускайте контейнер сразу. Выполните verified backup и
+Alembic-процедуру из `docs/vps-update.md`, затем запускайте `docker compose up -d`.
 
 После обновления всегда проверяйте:
 

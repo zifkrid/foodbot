@@ -1,7 +1,9 @@
 import asyncio
+import re
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
-from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
@@ -37,6 +39,96 @@ def _migration_config(database_url: str) -> Config:
     return config
 
 
+def _sqlite_database_path(database_url: str) -> Path:
+    url = make_url(database_url)
+    if url.get_backend_name() != "sqlite" or not url.database or url.database == ":memory:":
+        raise DatabaseSchemaError("Exact schema gate requires a file-backed SQLite database.")
+    return Path(url.database).resolve()
+
+
+def _normalized_default(value: object) -> str | None:
+    if value is None:
+        return None
+    normalized = re.sub(r"\s+", " ", str(value).strip()).upper()
+    while normalized.startswith("(") and normalized.endswith(")"):
+        normalized = normalized[1:-1].strip()
+    return normalized
+
+
+def _sqlite_structure(connection: sqlite3.Connection) -> dict[str, object]:
+    tables = [
+        row[0]
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master "
+            "WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        )
+        if row[0] != "alembic_version"
+    ]
+    structure: dict[str, object] = {"tables": tuple(tables)}
+    for table in tables:
+        quoted = table.replace('"', '""')
+        columns = tuple(
+            (
+                row[1],
+                re.sub(r"\s+", " ", row[2].strip()).upper(),
+                bool(row[3]),
+                _normalized_default(row[4]),
+                row[5],
+            )
+            for row in connection.execute(f'PRAGMA table_info("{quoted}")')
+        )
+        indexes = []
+        for row in connection.execute(f'PRAGMA index_list("{quoted}")'):
+            index_name = row[1]
+            index_quoted = index_name.replace('"', '""')
+            indexed_columns = tuple(
+                index_row[2]
+                for index_row in connection.execute(f'PRAGMA index_info("{index_quoted}")')
+            )
+            origin = row[3]
+            indexes.append(
+                (
+                    index_name if origin == "c" else None,
+                    bool(row[2]),
+                    origin,
+                    bool(row[4]),
+                    indexed_columns,
+                )
+            )
+        foreign_keys = tuple(
+            sorted(
+                (
+                    row[3],
+                    row[2],
+                    row[4],
+                    row[5],
+                    row[6],
+                    row[7],
+                )
+                for row in connection.execute(f'PRAGMA foreign_key_list("{quoted}")')
+            )
+        )
+        structure[table] = {
+            "columns": columns,
+            "indexes": tuple(sorted(indexes, key=repr)),
+            "foreign_keys": foreign_keys,
+        }
+    return structure
+
+
+def _expected_sqlite_structure() -> dict[str, object]:
+    expected_engine = create_engine("sqlite://")
+    try:
+        Base.metadata.create_all(expected_engine)
+        raw_connection = expected_engine.raw_connection()
+        try:
+            return _sqlite_structure(raw_connection.driver_connection)
+        finally:
+            raw_connection.close()
+    finally:
+        expected_engine.dispose()
+
+
 def assert_database_revision(database_url: str) -> None:
     config = _migration_config(database_url)
     expected_heads = set(ScriptDirectory.from_config(config).get_heads())
@@ -57,17 +149,18 @@ def assert_database_revision(database_url: str) -> None:
 
 
 def assert_schema_matches_models(database_url: str) -> None:
-    sync_engine = create_engine(_sync_database_url(database_url))
-    try:
-        with sync_engine.connect() as connection:
-            context = MigrationContext.configure(connection)
-            differences = compare_metadata(context, Base.metadata)
-    finally:
-        sync_engine.dispose()
+    database_path = _sqlite_database_path(database_url)
+    if not database_path.is_file():
+        raise DatabaseSchemaError(f"SQLite database does not exist: {database_path}")
 
-    if differences:
+    with closing(
+        sqlite3.connect(f"{database_path.as_uri()}?mode=ro", uri=True)
+    ) as connection:
+        actual = _sqlite_structure(connection)
+    expected = _expected_sqlite_structure()
+    if actual != expected:
         raise DatabaseSchemaError(
-            f"Database has {len(differences)} structural difference(s) from model metadata; "
+            "Database has structural differences from exact model metadata; "
             "refusing to authorize an Alembic stamp."
         )
 

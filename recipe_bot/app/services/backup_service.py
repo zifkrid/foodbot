@@ -1,5 +1,7 @@
 import argparse
+import os
 import sqlite3
+import tempfile
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,15 +43,22 @@ def create_verified_backup(source: Path, destination: Path) -> BackupResult:
         raise FileExistsError(f"Backup destination already exists: {destination}")
 
     destination.parent.mkdir(parents=True, exist_ok=True)
+    file_descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{destination.name}.",
+        suffix=".tmp",
+        dir=destination.parent,
+    )
+    os.close(file_descriptor)
+    temporary = Path(temporary_name)
     try:
         with closing(
             sqlite3.connect(_read_only_uri(source), uri=True, timeout=10)
         ) as source_connection:
-            with closing(sqlite3.connect(destination, timeout=10)) as destination_connection:
+            with closing(sqlite3.connect(temporary, timeout=10)) as destination_connection:
                 source_connection.backup(destination_connection, pages=256, sleep=0.05)
 
         with closing(
-            sqlite3.connect(_read_only_uri(destination), uri=True, timeout=10)
+            sqlite3.connect(_read_only_uri(temporary), uri=True, timeout=10)
         ) as verification:
             integrity_row = verification.execute("PRAGMA integrity_check").fetchone()
             integrity = str(integrity_row[0]) if integrity_row else "missing result"
@@ -61,9 +70,14 @@ def create_verified_backup(source: Path, destination: Path) -> BackupResult:
                 raise BackupVerificationError(
                     f"foreign_key_check reported {foreign_key_violations} violation(s)"
                 )
-    except Exception:
-        destination.unlink(missing_ok=True)
-        raise
+        try:
+            os.link(temporary, destination)
+        except FileExistsError as exc:
+            raise FileExistsError(f"Backup destination already exists: {destination}") from exc
+    except sqlite3.Error as exc:
+        raise BackupVerificationError("SQLite backup or verification failed") from exc
+    finally:
+        temporary.unlink(missing_ok=True)
 
     return BackupResult(
         destination=destination,

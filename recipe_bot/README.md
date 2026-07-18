@@ -81,7 +81,9 @@ pytest
 Docker:
 
 ```bash
-docker compose up -d --build
+docker compose build
+docker compose run --rm bot python -m alembic upgrade head
+docker compose up -d
 docker compose logs -f
 ```
 
@@ -320,8 +322,10 @@ docker compose restart
 
 ```bash
 git pull
-docker compose up -d --build
 ```
+
+Затем выполните verified backup и Alembic-процедуру из `docs/vps-update.md`;
+не запускайте новый образ напрямую на непроверенной revision базы.
 
 19. Проверьте, что бот работает: откройте Telegram, напишите боту `/start`, убедитесь, что доступ разрешен только пользователям из `.env`.
 

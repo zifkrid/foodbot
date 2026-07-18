@@ -1,5 +1,6 @@
 import importlib
 import importlib.util
+import os
 import sqlite3
 import threading
 from pathlib import Path
@@ -86,9 +87,9 @@ def test_online_backup_restores_committed_rows_during_concurrent_writes(tmp_path
         assert (
             restored.execute(
                 "SELECT COUNT(*) FROM events WHERE payload = ?",
-                (b"committed-before-backup",),
-            ).fetchone()
-            == (1,)
+                (b"concurrent-commit",),
+            ).fetchone()[0]
+            >= 1
         )
 
 
@@ -111,6 +112,66 @@ def test_backup_rejects_foreign_key_violations_and_removes_destination(tmp_path:
         module.create_verified_backup(source, destination)
 
     assert not destination.exists()
+
+
+def test_backup_same_destination_race_publishes_once_without_temp_leaks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "source.db"
+    destination = tmp_path / "backup.db"
+    _create_source_database(source)
+    module = _backup_module()
+    real_link = os.link
+    publish_barrier = threading.Barrier(2)
+
+    def racing_link(source_path: Path, destination_path: Path) -> None:
+        publish_barrier.wait(timeout=5)
+        real_link(source_path, destination_path)
+
+    monkeypatch.setattr(module.os, "link", racing_link)
+    results: list[object] = []
+
+    def create_backup() -> None:
+        try:
+            results.append(module.create_verified_backup(source, destination))
+        except Exception as exc:
+            results.append(exc)
+
+    workers = [threading.Thread(target=create_backup) for _ in range(2)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=10)
+
+    assert all(not worker.is_alive() for worker in workers)
+    assert sum(isinstance(result, module.BackupResult) for result in results) == 1
+    assert sum(isinstance(result, FileExistsError) for result in results) == 1
+    assert destination.exists()
+    assert list(tmp_path.glob(f".{destination.name}.*.tmp")) == []
+    with _read_only_connection(destination) as restored:
+        assert restored.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+
+
+def test_failed_atomic_publish_removes_only_its_temporary_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "source.db"
+    destination = tmp_path / "backup.db"
+    unrelated = tmp_path / ".backup.db.unrelated.tmp"
+    _create_source_database(source)
+    unrelated.write_bytes(b"not-owned")
+    module = _backup_module()
+
+    def fail_publish(source_path: Path, destination_path: Path) -> None:
+        raise RuntimeError("synthetic publish interruption")
+
+    monkeypatch.setattr(module.os, "link", fail_publish)
+    with pytest.raises(RuntimeError, match="synthetic publish interruption"):
+        module.create_verified_backup(source, destination)
+
+    assert not destination.exists()
+    assert unrelated.read_bytes() == b"not-owned"
+    assert list(tmp_path.glob(".backup.db.*.tmp")) == [unrelated]
 
 
 @pytest.mark.asyncio
@@ -158,3 +219,27 @@ async def test_backup_command_refuses_non_owner_without_touching_database(
     reply = message.answer.await_args.args[0]
     assert "только владелец" in reply.lower()
     assert "cp " not in reply
+
+
+@pytest.mark.asyncio
+async def test_backup_command_reports_stable_failure_for_malformed_sqlite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "malformed.db"
+    source.write_bytes(b"not a sqlite database")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        settings,
+        "database_url",
+        f"sqlite+aiosqlite:///{source.as_posix()}",
+    )
+    message = SimpleNamespace(
+        from_user=SimpleNamespace(id=settings.owner_telegram_user_id),
+        answer=AsyncMock(),
+    )
+
+    await backup_command(message)
+
+    reply = message.answer.await_args.args[0]
+    assert reply.startswith("Резервная копия не создана:")
+    assert list((tmp_path / "backups").glob("recipes_*.db")) == []
