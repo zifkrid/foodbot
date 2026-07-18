@@ -248,6 +248,10 @@ async def _load_callback_draft(
     action: str,
 ):
     draft_id = _callback_draft_id(call, action)
+    state_data = await state.get_data()
+    active_draft_id = state_data.get("draft_id")
+    if active_draft_id is not None and str(active_draft_id) != draft_id:
+        raise DraftUnavailableError("Draft callback is stale.")
     async with session_maker() as session:
         draft = await DraftService(session).get_reviewing_draft(
             draft_id=draft_id,

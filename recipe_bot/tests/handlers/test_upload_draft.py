@@ -22,6 +22,7 @@ class _State:
     def __init__(self, data: dict | None = None) -> None:
         self.cleared = False
         self.data = data
+        self.current_state = "reviewing-draft-b"
 
     async def get_data(self) -> dict:
         return self.data or {
@@ -36,15 +37,23 @@ class _State:
     async def clear(self) -> None:
         self.cleared = True
 
+    async def update_data(self, **kwargs) -> None:
+        self.data = {**(await self.get_data()), **kwargs}
+
+    async def set_state(self, state) -> None:
+        self.current_state = state
+
 
 class _Message:
     def __init__(self) -> None:
         self.edits: list[str] = []
+        self.edit_calls: list[tuple[str, dict]] = []
         self.answers: list[str] = []
         self.bot = SimpleNamespace()
 
     async def edit_text(self, text: str, **kwargs) -> None:
         self.edits.append(text)
+        self.edit_calls.append((text, kwargs))
 
     async def answer(self, text: str, **kwargs) -> None:
         self.answers.append(text)
@@ -141,3 +150,59 @@ async def test_replacing_draft_removes_previous_message_keyboard() -> None:
     await upload._disable_stored_draft_keyboard(message, state)
 
     assert edits == [{"chat_id": 17, "message_id": 29, "reply_markup": None}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "handler"),
+    [
+        ("title", upload.request_draft_title),
+        ("items", upload.request_draft_ingredients),
+        ("steps", upload.request_draft_steps),
+    ],
+)
+async def test_stale_edit_callback_preserves_active_draft_context(
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    handler,
+) -> None:
+    class _DraftService:
+        def __init__(self, session) -> None:
+            pass
+
+        async def get_reviewing_draft(self, draft_id: str, family_id: int, user_id: int):
+            return SimpleNamespace(
+                id=draft_id,
+                payload={
+                    "parsed_recipe": {
+                        "title": "Draft A",
+                        "ingredients": [],
+                        "steps": [],
+                    }
+                },
+            )
+
+    active_data = {
+        "draft_id": "draft_B_token",
+        "parsed_recipe": {
+            "title": "Draft B",
+            "ingredients": ["B ingredient"],
+            "steps": ["B step"],
+        },
+        "draft_message_chat_id": 17,
+        "draft_message_id": 29,
+    }
+    state = _State(dict(active_data))
+    message = _Message()
+    call = SimpleNamespace(data=f"upload:{action}:draft_A_token", message=message)
+
+    monkeypatch.setattr(upload, "session_maker", lambda: _SessionContext())
+    monkeypatch.setattr(upload, "DraftService", _DraftService)
+    monkeypatch.setattr(upload, "RecipeService", _LegacyRecipeService)
+
+    await handler(call, state, family_id=3, db_user_id=7)
+
+    assert state.data == active_data
+    assert state.current_state == "reviewing-draft-b"
+    assert len(message.edit_calls) == 1
+    assert message.edit_calls[0][1]["reply_markup"] is None

@@ -25,6 +25,10 @@ class DraftUnavailableError(ValueError):
     pass
 
 
+class DraftStateError(DraftUnavailableError):
+    pass
+
+
 class DraftService:
     def __init__(self, session: AsyncSession):
         self.session = session
@@ -76,12 +80,22 @@ class DraftService:
         user_id: int,
         payload: dict,
     ) -> RecipeDraft:
-        draft = await self.get_reviewing_draft(draft_id, family_id, user_id)
         stored_payload = deepcopy(payload)
         stored_payload.pop("source_file_path", None)
-        draft.payload = stored_payload
-        await self.session.flush()
-        return draft
+        result = await self.session.execute(
+            update(RecipeDraft)
+            .where(
+                RecipeDraft.id == draft_id,
+                RecipeDraft.family_id == family_id,
+                RecipeDraft.user_id == user_id,
+                RecipeDraft.status == DraftStatus.REVIEWING,
+                RecipeDraft.expires_at > _utcnow(),
+            )
+            .values(payload=stored_payload, updated_at=_utcnow())
+        )
+        if result.rowcount != 1:
+            raise DraftStateError("Draft is no longer editable.")
+        return await self._owned_draft(draft_id, family_id, user_id)
 
     async def cancel_draft(
         self,
