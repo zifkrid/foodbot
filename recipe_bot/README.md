@@ -2,9 +2,10 @@
 
 ## Security and runtime files
 
-Keep runtime secrets and data outside version control. Copy `.env.example` to the
-untracked `recipe_bot/.env` file and supply deployment values through that file or
-the deployment platform's secret store. SQLite data, uploads, backups, logs, Python
+Keep runtime secrets and data outside version control. From this project directory,
+copy `.env.example` to the untracked `.env` file (`recipe_bot/.env` relative to the
+repository root) and supply deployment values through that file or the deployment
+platform's secret store. SQLite data, uploads, backups, logs, Python
 caches, and local worktrees are intentionally excluded from Git and Docker build
 contexts.
 
