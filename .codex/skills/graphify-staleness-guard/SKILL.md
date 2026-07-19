@@ -5,11 +5,14 @@ description: Check whether an existing graphify-out knowledge graph is stale aft
 
 # Graphify staleness guard
 
+Run this guard only inside an active Codex task. Outside an active Codex task,
+do not run it.
+
 1. Resolve the repository root with `git rev-parse --show-toplevel`.
 2. If `graphify-out/graph.json` does not exist, stop silently.
 3. Read the interpreter path from `graphify-out/.graphify_python`.
-4. If the pointer or interpreter is missing, report that freshness cannot be
-   established and offer a full Graphify setup or rebuild.
+4. Treat a missing or unreadable interpreter pointer, or a missing interpreter,
+   as `error` with safe reason `interpreter_unavailable`.
 5. Run:
 
    ```powershell
@@ -17,7 +20,11 @@ description: Check whether an existing graphify-out knowledge graph is stale aft
      --root $root
    ```
 
-6. Parse the single JSON object from stdout.
+6. Treat a checker execution failure, malformed stdout, a missing status, or
+   an unknown status as `error`. Use safe reason `checker_failed` for an
+   execution failure and `invalid_checker_output` for malformed or unknown
+   output. Treat each condition as `error`; never infer `fresh`.
+7. Otherwise, parse the single JSON object from stdout.
 
 ## Status handling
 
