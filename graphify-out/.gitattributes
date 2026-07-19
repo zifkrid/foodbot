@@ -1,0 +1,4 @@
+# Generated artifacts are useful for navigation but should not skew language stats.
+graph.html linguist-generated=true
+graph.json linguist-generated=true
+manifest.json linguist-generated=true

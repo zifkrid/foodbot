@@ -1,0 +1,327 @@
+{
+  "recipe_bot/app/__init__.py": {
+    "mtime": 1778491740.1079514,
+    "ast_hash": "68b329da9893e34099c7d8ad5cb9c940",
+    "semantic_hash": "68b329da9893e34099c7d8ad5cb9c940"
+  },
+  "recipe_bot/app/bot/__init__.py": {
+    "mtime": 1778491740.3528292,
+    "ast_hash": "68b329da9893e34099c7d8ad5cb9c940",
+    "semantic_hash": "68b329da9893e34099c7d8ad5cb9c940"
+  },
+  "recipe_bot/app/bot/handlers/__init__.py": {
+    "mtime": 1778491740.465988,
+    "ast_hash": "68b329da9893e34099c7d8ad5cb9c940",
+    "semantic_hash": "68b329da9893e34099c7d8ad5cb9c940"
+  },
+  "recipe_bot/app/bot/handlers/delete.py": {
+    "mtime": 1783188904.8525465,
+    "ast_hash": "d39fb28dc8d684e4065f648500188494",
+    "semantic_hash": "d39fb28dc8d684e4065f648500188494"
+  },
+  "recipe_bot/app/bot/handlers/edit.py": {
+    "mtime": 1783189147.6689124,
+    "ast_hash": "b9847871c758fadce89f585ff93cc24b",
+    "semantic_hash": "b9847871c758fadce89f585ff93cc24b"
+  },
+  "recipe_bot/app/bot/handlers/planning.py": {
+    "mtime": 1783190245.4570005,
+    "ast_hash": "1ee16712a2b51d1a1d06f1ecd4e62651",
+    "semantic_hash": "1ee16712a2b51d1a1d06f1ecd4e62651"
+  },
+  "recipe_bot/app/bot/handlers/recipes.py": {
+    "mtime": 1783190226.8230677,
+    "ast_hash": "b92a882e4b24237c21a8e1d65696a538",
+    "semantic_hash": "b92a882e4b24237c21a8e1d65696a538"
+  },
+  "recipe_bot/app/bot/handlers/start.py": {
+    "mtime": 1783190218.1481676,
+    "ast_hash": "c474f5beca4629ebb2e4ed15650e80b2",
+    "semantic_hash": "c474f5beca4629ebb2e4ed15650e80b2"
+  },
+  "recipe_bot/app/bot/handlers/upload.py": {
+    "mtime": 1783191326.9762857,
+    "ast_hash": "4d6d760fa79da64dcccc5a9a62ebead1",
+    "semantic_hash": "4d6d760fa79da64dcccc5a9a62ebead1"
+  },
+  "recipe_bot/app/bot/keyboards.py": {
+    "mtime": 1783190254.32362,
+    "ast_hash": "70101f4250f7a027c35435b526289b2f",
+    "semantic_hash": "70101f4250f7a027c35435b526289b2f"
+  },
+  "recipe_bot/app/bot/states.py": {
+    "mtime": 1783188850.4549527,
+    "ast_hash": "2728774f9ab2fc676e1b1f1973ffc5f6",
+    "semantic_hash": "2728774f9ab2fc676e1b1f1973ffc5f6"
+  },
+  "recipe_bot/app/config.py": {
+    "mtime": 1778529056.848758,
+    "ast_hash": "598f4768cf0296adacc00cfb7ee297cb",
+    "semantic_hash": "598f4768cf0296adacc00cfb7ee297cb"
+  },
+  "recipe_bot/app/db/__init__.py": {
+    "mtime": 1778491741.1198087,
+    "ast_hash": "68b329da9893e34099c7d8ad5cb9c940",
+    "semantic_hash": "68b329da9893e34099c7d8ad5cb9c940"
+  },
+  "recipe_bot/app/db/database.py": {
+    "mtime": 1778491741.1868854,
+    "ast_hash": "cd162d243ccecfde7c3a7f99291492f1",
+    "semantic_hash": "cd162d243ccecfde7c3a7f99291492f1"
+  },
+  "recipe_bot/app/db/migrations/env.py": {
+    "mtime": 1778491741.4358394,
+    "ast_hash": "9d27e30276a2bd0a5d867e0842c79f03",
+    "semantic_hash": "9d27e30276a2bd0a5d867e0842c79f03"
+  },
+  "recipe_bot/app/db/migrations/versions/0001_initial.py": {
+    "mtime": 1778491741.6159134,
+    "ast_hash": "4ddfa1c740cc86f842f7fa2f9d5bc9d1",
+    "semantic_hash": "4ddfa1c740cc86f842f7fa2f9d5bc9d1"
+  },
+  "recipe_bot/app/db/models.py": {
+    "mtime": 1778491741.2529173,
+    "ast_hash": "a323e585a04dec43fc6558df4277bbd8",
+    "semantic_hash": "a323e585a04dec43fc6558df4277bbd8"
+  },
+  "recipe_bot/app/db/repositories.py": {
+    "mtime": 1783187105.4965577,
+    "ast_hash": "440cc26a1b80867b95f8a7a78b21f5e3",
+    "semantic_hash": "440cc26a1b80867b95f8a7a78b21f5e3"
+  },
+  "recipe_bot/app/main.py": {
+    "mtime": 1783187239.5546815,
+    "ast_hash": "2533f4aeedf90341bc593f58f69348eb",
+    "semantic_hash": "2533f4aeedf90341bc593f58f69348eb"
+  },
+  "recipe_bot/app/schemas/__init__.py": {
+    "mtime": 1778491742.300788,
+    "ast_hash": "68b329da9893e34099c7d8ad5cb9c940",
+    "semantic_hash": "68b329da9893e34099c7d8ad5cb9c940"
+  },
+  "recipe_bot/app/schemas/recipe.py": {
+    "mtime": 1778491742.367787,
+    "ast_hash": "c977905e9ed0e3e2431cd055fc8684d3",
+    "semantic_hash": "c977905e9ed0e3e2431cd055fc8684d3"
+  },
+  "recipe_bot/app/schemas/shopping_list.py": {
+    "mtime": 1778530275.1944373,
+    "ast_hash": "c72a1113f262af6ffee7cea1124d74c8",
+    "semantic_hash": "c72a1113f262af6ffee7cea1124d74c8"
+  },
+  "recipe_bot/app/services/__init__.py": {
+    "mtime": 1778491741.7231584,
+    "ast_hash": "68b329da9893e34099c7d8ad5cb9c940",
+    "semantic_hash": "68b329da9893e34099c7d8ad5cb9c940"
+  },
+  "recipe_bot/app/services/auth_service.py": {
+    "mtime": 1778491804.0415316,
+    "ast_hash": "5d1cc8ac591df04d1e79269638d22ce6",
+    "semantic_hash": "5d1cc8ac591df04d1e79269638d22ce6"
+  },
+  "recipe_bot/app/services/file_storage.py": {
+    "mtime": 1778491741.8546634,
+    "ast_hash": "e6bf0eef12bc6ad4314f1d119a6c296b",
+    "semantic_hash": "e6bf0eef12bc6ad4314f1d119a6c296b"
+  },
+  "recipe_bot/app/services/ingredient_normalizer.py": {
+    "mtime": 1778530016.9022233,
+    "ast_hash": "8bb7dfbe40413dfe3ab2b996b5e3fa6b",
+    "semantic_hash": "8bb7dfbe40413dfe3ab2b996b5e3fa6b"
+  },
+  "recipe_bot/app/services/llm_recipe_parser.py": {
+    "mtime": 1778530026.825379,
+    "ast_hash": "27b24f2f93a25152bf7b21afb5d3c5fc",
+    "semantic_hash": "27b24f2f93a25152bf7b21afb5d3c5fc"
+  },
+  "recipe_bot/app/services/ocr_service.py": {
+    "mtime": 1783191296.3017058,
+    "ast_hash": "d584f2cdda8fdb44090c9c2dd411d4c5",
+    "semantic_hash": "d584f2cdda8fdb44090c9c2dd411d4c5"
+  },
+  "recipe_bot/app/services/recipe_parser.py": {
+    "mtime": 1778526652.8260438,
+    "ast_hash": "d6cfdb0989190e0bde8a28d5a9e21429",
+    "semantic_hash": "d6cfdb0989190e0bde8a28d5a9e21429"
+  },
+  "recipe_bot/app/services/recipe_service.py": {
+    "mtime": 1783187655.7049139,
+    "ast_hash": "f4b2518d41a728f5038bb31a08d2f1d6",
+    "semantic_hash": "f4b2518d41a728f5038bb31a08d2f1d6"
+  },
+  "recipe_bot/app/services/shopping_list_service.py": {
+    "mtime": 1783191810.2237628,
+    "ast_hash": "aeca54464ca5b743150287861f62bdc8",
+    "semantic_hash": "aeca54464ca5b743150287861f62bdc8"
+  },
+  "recipe_bot/app/utils/__init__.py": {
+    "mtime": 1778491742.5548315,
+    "ast_hash": "68b329da9893e34099c7d8ad5cb9c940",
+    "semantic_hash": "68b329da9893e34099c7d8ad5cb9c940"
+  },
+  "recipe_bot/app/utils/process_lock.py": {
+    "mtime": 1783187225.6190522,
+    "ast_hash": "9da07202958bb15895469c97a9eee4f6",
+    "semantic_hash": "9da07202958bb15895469c97a9eee4f6"
+  },
+  "recipe_bot/app/utils/text.py": {
+    "mtime": 1783191715.4493904,
+    "ast_hash": "a9084fc0df6263d4882778bbd8562c83",
+    "semantic_hash": "a9084fc0df6263d4882778bbd8562c83"
+  },
+  "recipe_bot/app/utils/units.py": {
+    "mtime": 1778530016.6063945,
+    "ast_hash": "7efc40ef446a0a4cb7a37d9bbb607232",
+    "semantic_hash": "7efc40ef446a0a4cb7a37d9bbb607232"
+  },
+  "recipe_bot/tests/conftest.py": {
+    "mtime": 1778491753.7492776,
+    "ast_hash": "fa047c1acb29499f37591a2aba965c33",
+    "semantic_hash": "fa047c1acb29499f37591a2aba965c33"
+  },
+  "recipe_bot/tests/test_auth.py": {
+    "mtime": 1778491743.1169882,
+    "ast_hash": "a70803e2665c74f8f717ed55b7c6d690",
+    "semantic_hash": "a70803e2665c74f8f717ed55b7c6d690"
+  },
+  "recipe_bot/tests/test_edit_command.py": {
+    "mtime": 1783189159.6449144,
+    "ast_hash": "fe2be2317c8828f130ddf9538048e58d",
+    "semantic_hash": "fe2be2317c8828f130ddf9538048e58d"
+  },
+  "recipe_bot/tests/test_ingredient_normalizer.py": {
+    "mtime": 1783191730.2605748,
+    "ast_hash": "a10900be098a9b33bd6cd8b629c40cf0",
+    "semantic_hash": "a10900be098a9b33bd6cd8b629c40cf0"
+  },
+  "recipe_bot/tests/test_ocr_service.py": {
+    "mtime": 1783191334.4411876,
+    "ast_hash": "755fb8f2e54d232e16bb342be446872e",
+    "semantic_hash": "755fb8f2e54d232e16bb342be446872e"
+  },
+  "recipe_bot/tests/test_recipe_parser.py": {
+    "mtime": 1778526652.959972,
+    "ast_hash": "e06894ff14cf1ad849de4f27637402c1",
+    "semantic_hash": "e06894ff14cf1ad849de4f27637402c1"
+  },
+  "recipe_bot/tests/test_recipe_service.py": {
+    "mtime": 1783187314.9311798,
+    "ast_hash": "8b8226be7b5d40bb67bffab946210409",
+    "semantic_hash": "8b8226be7b5d40bb67bffab946210409"
+  },
+  "recipe_bot/tests/test_shopping_list.py": {
+    "mtime": 1783191816.5213144,
+    "ast_hash": "0b7a7d89767c198d12e03e5c7764022e",
+    "semantic_hash": "0b7a7d89767c198d12e03e5c7764022e"
+  },
+  "recipe_bot/tests/test_units.py": {
+    "mtime": 1778491742.857905,
+    "ast_hash": "e08824c9e26d960ae808e8ff21ac52b2",
+    "semantic_hash": "e08824c9e26d960ae808e8ff21ac52b2"
+  },
+  ".codex/skills/russian-ingredient-normalizer/SKILL.md": {
+    "mtime": 1783186778.368901,
+    "ast_hash": "e61f0da7f07c23c490acccdb8ff40f39",
+    "semantic_hash": "e61f0da7f07c23c490acccdb8ff40f39"
+  },
+  ".github/workflows/security-hygiene.yml": {
+    "mtime": 1784369711.4588065,
+    "ast_hash": "5b200fcb8fb06c024764e6ae4f459035",
+    "semantic_hash": "5b200fcb8fb06c024764e6ae4f459035"
+  },
+  "recipe_bot/README.md": {
+    "mtime": 1784369486.474267,
+    "ast_hash": "ee0b97925371802bd4d25dab8991d91e",
+    "semantic_hash": "ee0b97925371802bd4d25dab8991d91e"
+  },
+  "recipe_bot/docker-compose.yml": {
+    "mtime": 1778491743.5564542,
+    "ast_hash": "9469775bf92aeb36688ba758caa202fd",
+    "semantic_hash": "9469775bf92aeb36688ba758caa202fd"
+  },
+  "recipe_bot/docs/audit/foodbot-architecture.md": {
+    "mtime": 1784366074.4733245,
+    "ast_hash": "0c2f0c4785685385088d657f2d5a9579",
+    "semantic_hash": "0c2f0c4785685385088d657f2d5a9579"
+  },
+  "recipe_bot/docs/audit/foodbot-code-review.md": {
+    "mtime": 1784366422.9763482,
+    "ast_hash": "5dec3e72c470419807b741db5fb08dd6",
+    "semantic_hash": "5dec3e72c470419807b741db5fb08dd6"
+  },
+  "recipe_bot/docs/audit/foodbot-current-state.md": {
+    "mtime": 1784365987.4803479,
+    "ast_hash": "b5daca135f3a0c197e5f41aed8c82f0c",
+    "semantic_hash": "b5daca135f3a0c197e5f41aed8c82f0c"
+  },
+  "recipe_bot/docs/audit/foodbot-ideas.md": {
+    "mtime": 1784366502.4124577,
+    "ast_hash": "7dab0147b6bbd37b567025cdca553951",
+    "semantic_hash": "7dab0147b6bbd37b567025cdca553951"
+  },
+  "recipe_bot/docs/audit/foodbot-prioritized-backlog.md": {
+    "mtime": 1784366614.5181284,
+    "ast_hash": "781b51832b9fb1b20417beb6f07dfbf0",
+    "semantic_hash": "781b51832b9fb1b20417beb6f07dfbf0"
+  },
+  "recipe_bot/docs/audit/foodbot-product-analysis.md": {
+    "mtime": 1784366290.4558103,
+    "ast_hash": "dcb820708b3a51a60dfc986de2317f07",
+    "semantic_hash": "dcb820708b3a51a60dfc986de2317f07"
+  },
+  "recipe_bot/docs/audit/foodbot-security-review.md": {
+    "mtime": 1784366222.9001615,
+    "ast_hash": "5248c8677b920f1f4da008dbdaac4d16",
+    "semantic_hash": "5248c8677b920f1f4da008dbdaac4d16"
+  },
+  "recipe_bot/docs/audit/foodbot-testing-report.md": {
+    "mtime": 1784366149.7332683,
+    "ast_hash": "a329e48ae709bf14907d94604d2c48b3",
+    "semantic_hash": "a329e48ae709bf14907d94604d2c48b3"
+  },
+  "recipe_bot/docs/plans/foodbot-development-plan.md": {
+    "mtime": 1784366813.2471707,
+    "ast_hash": "9c01fbade46aaf6e0adbebc4bfc1891f",
+    "semantic_hash": "9c01fbade46aaf6e0adbebc4bfc1891f"
+  },
+  "recipe_bot/docs/ux-priorities/P0.md": {
+    "mtime": 1783186510.2227573,
+    "ast_hash": "0ecf865a4f283f40a3e8698f7c70d1d9",
+    "semantic_hash": "0ecf865a4f283f40a3e8698f7c70d1d9"
+  },
+  "recipe_bot/docs/ux-priorities/P1.md": {
+    "mtime": 1783186511.2867694,
+    "ast_hash": "6c70dd15c275f6ed78a83f89a42c9260",
+    "semantic_hash": "6c70dd15c275f6ed78a83f89a42c9260"
+  },
+  "recipe_bot/docs/ux-priorities/P2.md": {
+    "mtime": 1783186512.2978792,
+    "ast_hash": "23f07e39087d868d4a6118334d65bbc5",
+    "semantic_hash": "23f07e39087d868d4a6118334d65bbc5"
+  },
+  "recipe_bot/docs/ux-priorities/P3.md": {
+    "mtime": 1783186513.3511345,
+    "ast_hash": "d34fb6f3770863fc24a8c9462c2173bd",
+    "semantic_hash": "d34fb6f3770863fc24a8c9462c2173bd"
+  },
+  "recipe_bot/docs/ux-priorities/P4.md": {
+    "mtime": 1783186514.4379082,
+    "ast_hash": "03d18132c6880b7a2c68564b9f0ff34c",
+    "semantic_hash": "03d18132c6880b7a2c68564b9f0ff34c"
+  },
+  "recipe_bot/docs/vps-deployment.md": {
+    "mtime": 1783193545.4489088,
+    "ast_hash": "50f903e6af50e3502f6ea5e54428c27b",
+    "semantic_hash": "50f903e6af50e3502f6ea5e54428c27b"
+  },
+  "recipe_bot/docs/vps-update.md": {
+    "mtime": 1783194338.888417,
+    "ast_hash": "665c5704c74b3856674c10a31338c653",
+    "semantic_hash": "665c5704c74b3856674c10a31338c653"
+  },
+  "recipe_bot/requirements.txt": {
+    "mtime": 1778527142.6724162,
+    "ast_hash": "0134a4122cc2890012f83c0be24f0aa1",
+    "semantic_hash": "0134a4122cc2890012f83c0be24f0aa1"
+  }
+}

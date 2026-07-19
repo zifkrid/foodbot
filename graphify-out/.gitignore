@@ -1,0 +1,11 @@
+# Keep only portable, reviewable Graphify deliverables in version control.
+*
+!.gitignore
+!.gitattributes
+!.graphify_labels.json
+!README.md
+!GRAPH_REPORT.md
+!cost.json
+!graph.html
+!graph.json
+!manifest.json
