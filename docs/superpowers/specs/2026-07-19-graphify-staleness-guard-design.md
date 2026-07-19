@@ -24,11 +24,18 @@ user and offer to rebuild it. Never rebuild without user approval.
 
 Use Graphify's manifest-backed content hashing while deliberately bypassing
 the timestamp fast path in `detect_incremental`. The guard calls
-`graphify.detect.detect(root, gitignore=True)` to obtain Graphify's supported
-corpus, categories, ignore behavior, and sensitive-file exclusions. It loads
-portable entries with `graphify.detect.load_manifest(..., root=root)`, computes
-an MD5 digest for every current corpus file, and compares that digest with the
-manifest's `ast_hash` regardless of `mtime`.
+`graphify.detect.detect(root, gitignore=True, cache_root=<temporary>)` to
+obtain Graphify's supported corpus, categories, ignore behavior, and
+sensitive-file exclusions without writing its stat cache into the repository.
+It loads portable entries with `graphify.detect.load_manifest(..., root=root)`,
+computes an MD5 digest for every directly readable current corpus file, and
+compares that digest with the manifest's `ast_hash` regardless of `mtime`.
+
+Office conversion is disabled during the check because Graphify may reuse or
+rewrite converted sidecars based on timestamps. If Graphify reports an Office
+or Google Workspace input that requires conversion, the checker returns
+`error` with reason `conversion_required`; it never reports such a corpus as
+`fresh`.
 
 ## Components
 
@@ -105,7 +112,9 @@ established and offers a full Graphify setup or rebuild.
 1. `AGENTS.md` causes Codex to invoke the guard after relevant edits.
 2. The skill resolves the repository root and local Graphify interpreter.
 3. The checker enumerates the current corpus with `detect()`, loads the portable
-   manifest, and hashes every current corpus file.
+   manifest, and hashes every directly readable current corpus file. Detection
+   uses a temporary cache outside the repository and fails closed for
+   conversion-backed inputs.
 4. The checker converts raw paths into aggregate counts and emits JSON.
 5. The skill either stays silent (`fresh`) or warns and offers a rebuild
    (`stale` or `error`).
@@ -127,12 +136,16 @@ Automated tests use temporary repositories and cover:
 2. modified supported file returns `stale`;
 3. modified supported file with its original `mtime` restored still returns
    `stale`;
-4. new supported file returns `stale`;
-5. deleted manifest file returns `stale`;
-6. ignored and `graphify-out/` files do not make the graph stale;
-7. missing or invalid manifest returns `error`;
-8. output contains counts but no absolute input paths;
-9. the checker does not modify graph artifacts.
+4. a complete checker subprocess leaves every file under `graphify-out/`
+   unchanged;
+5. Office and Google Workspace inputs return `error` with reason
+   `conversion_required`;
+6. new supported file returns `stale`;
+7. deleted manifest file returns `stale`;
+8. ignored and `graphify-out/` files do not make the graph stale;
+9. missing or invalid manifest returns `error`;
+10. output contains counts but no absolute input paths;
+11. the checker does not modify graph artifacts.
 
 Skill validation uses the standard skill validator. A forward test will invoke
 the project skill on a representative source edit and verify that it warns and

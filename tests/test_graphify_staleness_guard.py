@@ -2,6 +2,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -106,6 +108,43 @@ class GraphifyStalenessCheckerTests(unittest.TestCase):
         before = graph.read_bytes()
         self.check()
         self.assertEqual(graph.read_bytes(), before)
+
+    def test_checker_process_does_not_modify_graphify_output_tree(self):
+        before = {
+            path.relative_to(self.out).as_posix(): path.read_bytes()
+            for path in self.out.rglob("*")
+            if path.is_file()
+        }
+        completed = subprocess.run(
+            [
+                sys.executable,
+                str(CHECKER_PATH.resolve()),
+                "--root",
+                str(self.root),
+            ],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        after = {
+            path.relative_to(self.out).as_posix(): path.read_bytes()
+            for path in self.out.rglob("*")
+            if path.is_file()
+        }
+        self.assertEqual(after, before)
+
+    def test_office_input_fails_closed(self):
+        (self.root / "brief.docx").write_bytes(b"not-a-real-office-file")
+        result = self.check()
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["reason"], "conversion_required")
+
+    def test_google_workspace_input_fails_closed(self):
+        (self.root / "brief.gdoc").write_text("{}", encoding="utf-8")
+        result = self.check()
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["reason"], "conversion_required")
 
 
 class GraphifyStalenessErrorTests(unittest.TestCase):

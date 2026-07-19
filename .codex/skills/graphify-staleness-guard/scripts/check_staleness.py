@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 from collections import defaultdict
 from contextlib import redirect_stderr
 import hashlib
@@ -10,6 +11,8 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import shutil
+import tempfile
 from typing import Any
 
 
@@ -36,6 +39,23 @@ def _error(reason: str) -> dict[str, Any]:
 
 def _normal_path(path: str | Path) -> str:
     return os.path.normcase(str(Path(path).resolve()))
+
+
+_TEMP_CACHE_ROOT: Path | None = None
+
+
+def _temporary_cache_root() -> Path:
+    global _TEMP_CACHE_ROOT
+    if _TEMP_CACHE_ROOT is None:
+        _TEMP_CACHE_ROOT = Path(
+            tempfile.mkdtemp(prefix="graphify-staleness-guard-")
+        )
+        atexit.register(
+            shutil.rmtree,
+            _TEMP_CACHE_ROOT,
+            ignore_errors=True,
+        )
+    return _TEMP_CACHE_ROOT
 
 
 def _md5_file(path: Path) -> str:
@@ -106,28 +126,36 @@ def check(
         return _error("invalid_manifest")
 
     try:
-        from graphify.detect import (
-            CODE_EXTENSIONS,
-            DOC_EXTENSIONS,
-            IMAGE_EXTENSIONS,
-            PAPER_EXTENSIONS,
-            VIDEO_EXTENSIONS,
-            detect,
-            load_manifest,
-        )
+        import graphify.detect as graphify_detect
     except ModuleNotFoundError:
         return _error("graphify_unavailable")
 
+    original_office_converter = graphify_detect.convert_office_file
     try:
+        graphify_detect.convert_office_file = lambda *_args, **_kwargs: None
         stderr = StringIO()
         with redirect_stderr(stderr):
-            corpus = detect(root, gitignore=True)
-        loaded_manifest = load_manifest(str(manifest_path), root=root)
+            corpus = graphify_detect.detect(
+                root,
+                gitignore=True,
+                cache_root=_temporary_cache_root(),
+            )
+        loaded_manifest = graphify_detect.load_manifest(
+            str(manifest_path),
+            root=root,
+        )
     except Exception:
         return _error("detection_failed")
+    finally:
+        graphify_detect.convert_office_file = original_office_converter
 
     if corpus.get("walk_errors"):
         return _error("detection_failed")
+    if any(
+        "office conversion failed" in item or "Google Workspace" in item
+        for item in corpus.get("skipped_sensitive", [])
+    ):
+        return _error("conversion_required")
 
     manifest_entries = {
         _normal_path(path): (path, entry)
@@ -166,11 +194,11 @@ def check(
             pass
         category = _deleted_category(
             path,
-            code_extensions=CODE_EXTENSIONS,
-            document_extensions=DOC_EXTENSIONS,
-            paper_extensions=PAPER_EXTENSIONS,
-            image_extensions=IMAGE_EXTENSIONS,
-            video_extensions=VIDEO_EXTENSIONS,
+            code_extensions=graphify_detect.CODE_EXTENSIONS,
+            document_extensions=graphify_detect.DOC_EXTENSIONS,
+            paper_extensions=graphify_detect.PAPER_EXTENSIONS,
+            image_extensions=graphify_detect.IMAGE_EXTENSIONS,
+            video_extensions=graphify_detect.VIDEO_EXTENSIONS,
         )
         counts["deleted"][category] += 1
 
