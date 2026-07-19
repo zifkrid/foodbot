@@ -1,0 +1,148 @@
+import importlib.util
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+try:
+    from graphify.detect import save_manifest
+except ModuleNotFoundError:
+    save_manifest = None
+
+
+CHECKER_PATH = Path(
+    ".codex/skills/graphify-staleness-guard/scripts/check_staleness.py"
+)
+SPEC = importlib.util.spec_from_file_location(
+    "graphify_staleness_checker", CHECKER_PATH
+)
+checker = importlib.util.module_from_spec(SPEC)
+assert SPEC.loader is not None
+SPEC.loader.exec_module(checker)
+
+
+@unittest.skipUnless(save_manifest is not None, "Graphify is required")
+class GraphifyStalenessCheckerTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.out = self.root / "graphify-out"
+        self.out.mkdir()
+        (self.out / "graph.json").write_text(
+            '{"nodes": [], "links": []}', encoding="utf-8"
+        )
+        self.source = self.root / "app.py"
+        self.source.write_text("VALUE = 1\n", encoding="utf-8")
+        self.manifest = self.out / "manifest.json"
+        save_manifest(
+            {"code": [str(self.source)]},
+            str(self.manifest),
+            root=self.root,
+        )
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def check(self):
+        return checker.check(self.root, self.manifest)
+
+    def test_unchanged_corpus_is_fresh(self):
+        result = self.check()
+        self.assertEqual(result["status"], "fresh")
+        self.assertEqual(result["totals"], {
+            "added": 0,
+            "modified": 0,
+            "deleted": 0,
+        })
+
+    def test_modified_file_is_stale(self):
+        old_mtime = self.source.stat().st_mtime
+        self.source.write_text("VALUE = 2\n", encoding="utf-8")
+        os.utime(self.source, (old_mtime + 2, old_mtime + 2))
+        result = self.check()
+        self.assertEqual(result["status"], "stale")
+        self.assertEqual(result["counts"]["modified"]["code"], 1)
+
+    def test_new_supported_file_is_stale(self):
+        (self.root / "new_module.py").write_text("NEW = True\n", encoding="utf-8")
+        result = self.check()
+        self.assertEqual(result["status"], "stale")
+        self.assertEqual(result["counts"]["added"]["code"], 1)
+
+    def test_deleted_manifest_file_is_stale(self):
+        self.source.unlink()
+        result = self.check()
+        self.assertEqual(result["status"], "stale")
+        self.assertEqual(result["counts"]["deleted"]["code"], 1)
+
+    def test_graphify_output_changes_are_ignored(self):
+        (self.out / "local-note.md").write_text("ignored\n", encoding="utf-8")
+        result = self.check()
+        self.assertEqual(result["status"], "fresh")
+
+    def test_result_does_not_expose_absolute_paths(self):
+        self.source.write_text("VALUE = 3\n", encoding="utf-8")
+        os.utime(
+            self.source,
+            (self.source.stat().st_mtime + 2,) * 2,
+        )
+        payload = json.dumps(self.check(), ensure_ascii=False)
+        self.assertNotIn(str(self.root), payload)
+
+    def test_check_does_not_modify_graph(self):
+        graph = self.out / "graph.json"
+        before = graph.read_bytes()
+        self.check()
+        self.assertEqual(graph.read_bytes(), before)
+
+
+class GraphifyStalenessErrorTests(unittest.TestCase):
+    def test_missing_graph_is_error(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "graphify-out").mkdir()
+            result = checker.check(root)
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["reason"], "missing_graph")
+
+    def test_invalid_graph_is_error(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out = root / "graphify-out"
+            out.mkdir()
+            (out / "graph.json").write_text("{invalid", encoding="utf-8")
+            (out / "manifest.json").write_text("{}", encoding="utf-8")
+            result = checker.check(root)
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["reason"], "invalid_graph")
+
+    def test_missing_manifest_is_error(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out = root / "graphify-out"
+            out.mkdir()
+            (out / "graph.json").write_text(
+                '{"nodes": [], "links": []}', encoding="utf-8"
+            )
+            result = checker.check(root)
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["reason"], "missing_manifest")
+
+    def test_invalid_manifest_is_error(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out = root / "graphify-out"
+            out.mkdir()
+            (out / "graph.json").write_text(
+                '{"nodes": [], "links": []}', encoding="utf-8"
+            )
+            manifest = out / "manifest.json"
+            manifest.write_text("{invalid", encoding="utf-8")
+            result = checker.check(root, manifest)
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["reason"], "invalid_manifest")
+
+
+if __name__ == "__main__":
+    unittest.main()

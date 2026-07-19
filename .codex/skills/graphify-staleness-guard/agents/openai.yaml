@@ -1,0 +1,4 @@
+interface:
+  display_name: "Graphify Staleness Guard"
+  short_description: "Warn when the project graph is stale"
+  default_prompt: "Check whether graphify-out is stale and offer a rebuild without starting one."
