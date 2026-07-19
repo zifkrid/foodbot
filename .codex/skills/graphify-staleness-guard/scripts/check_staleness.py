@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+from contextlib import redirect_stderr
+import hashlib
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -33,6 +36,23 @@ def _error(reason: str) -> dict[str, Any]:
 
 def _normal_path(path: str | Path) -> str:
     return os.path.normcase(str(Path(path).resolve()))
+
+
+def _md5_file(path: Path) -> str:
+    digest = hashlib.md5(usedforsecurity=False)
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _manifest_ast_hash(entry: object) -> str:
+    if not isinstance(entry, dict):
+        return ""
+    value = entry.get("ast_hash")
+    if not value:
+        value = entry.get("hash")
+    return value if isinstance(value, str) else ""
 
 
 def _deleted_category(
@@ -92,40 +112,58 @@ def check(
             IMAGE_EXTENSIONS,
             PAPER_EXTENSIONS,
             VIDEO_EXTENSIONS,
-            detect_incremental,
+            detect,
             load_manifest,
         )
     except ModuleNotFoundError:
         return _error("graphify_unavailable")
 
     try:
-        incremental = detect_incremental(
-            root,
-            str(manifest_path),
-            kind="ast",
-            gitignore=True,
-        )
+        stderr = StringIO()
+        with redirect_stderr(stderr):
+            corpus = detect(root, gitignore=True)
         loaded_manifest = load_manifest(str(manifest_path), root=root)
     except Exception:
         return _error("detection_failed")
 
-    manifest_keys = {_normal_path(path) for path in loaded_manifest}
+    if corpus.get("walk_errors"):
+        return _error("detection_failed")
+
+    manifest_entries = {
+        _normal_path(path): (path, entry)
+        for path, entry in loaded_manifest.items()
+    }
+    current_keys: set[str] = set()
     counts: dict[str, defaultdict[str, int]] = {
         "added": defaultdict(int),
         "modified": defaultdict(int),
         "deleted": defaultdict(int),
     }
 
-    for category, paths in incremental.get("new_files", {}).items():
-        for path in paths:
-            change = (
-                "modified"
-                if _normal_path(path) in manifest_keys
-                else "added"
-            )
-            counts[change][category] += 1
+    try:
+        for category, paths in corpus.get("files", {}).items():
+            for path in paths:
+                normal = _normal_path(path)
+                current_keys.add(normal)
+                current_hash = _md5_file(Path(path))
+                stored = manifest_entries.get(normal)
+                if stored is None:
+                    counts["added"][category] += 1
+                    continue
+                stored_hash = _manifest_ast_hash(stored[1])
+                if not stored_hash or current_hash != stored_hash:
+                    counts["modified"][category] += 1
+    except OSError:
+        return _error("detection_failed")
 
-    for path in incremental.get("deleted_files", []):
+    for normal, (path, _) in manifest_entries.items():
+        if normal in current_keys:
+            continue
+        try:
+            if Path(path).exists():
+                continue
+        except OSError:
+            pass
         category = _deleted_category(
             path,
             code_extensions=CODE_EXTENSIONS,

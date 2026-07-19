@@ -22,12 +22,13 @@ user and offer to rebuild it. Never rebuild without user approval.
 
 ## Selected approach
 
-Use Graphify's manifest-backed content hashing. The guard calls
-`graphify.detect.detect_incremental(..., kind="ast")`, which scans the current
-supported corpus, compares content hashes with `graphify-out/manifest.json`,
-and reports new, modified, and deleted inputs. This preserves Graphify's own
-file-type support, ignore behavior, sensitive-file exclusions, and portable
-manifest semantics.
+Use Graphify's manifest-backed content hashing while deliberately bypassing
+the timestamp fast path in `detect_incremental`. The guard calls
+`graphify.detect.detect(root, gitignore=True)` to obtain Graphify's supported
+corpus, categories, ignore behavior, and sensitive-file exclusions. It loads
+portable entries with `graphify.detect.load_manifest(..., root=root)`, computes
+an MD5 digest for every current corpus file, and compares that digest with the
+manifest's `ast_hash` regardless of `mtime`.
 
 ## Components
 
@@ -67,9 +68,16 @@ Statuses:
 - `error`: the graph, manifest, interpreter, or Graphify installation is
   missing or unreadable.
 
-Graphify reports new and modified inputs in one collection. The checker splits
-them by testing whether each portable path already exists in the loaded
-manifest: absent entries are `added`, existing entries are `modified`.
+The checker normalizes current corpus paths and loaded manifest paths to the
+same absolute, case-normalized form. A current path absent from the manifest is
+`added`. A current path is `modified` when its manifest `ast_hash` (or legacy
+`hash`) is missing or differs from the freshly computed MD5 digest. The digest
+is always computed, even when the current and stored `mtime` values match.
+
+A manifest path absent from the current corpus is `deleted` only when it no
+longer exists on disk. If the path still exists but current ignore rules
+exclude it, the checker does not report it as deleted.
+
 For `stale`, output only counts grouped by Graphify category and change type.
 Do not print sensitive or absolute file paths.
 
@@ -96,8 +104,8 @@ established and offers a full Graphify setup or rebuild.
 
 1. `AGENTS.md` causes Codex to invoke the guard after relevant edits.
 2. The skill resolves the repository root and local Graphify interpreter.
-3. The checker calls Graphify incremental detection against the portable
-   manifest.
+3. The checker enumerates the current corpus with `detect()`, loads the portable
+   manifest, and hashes every current corpus file.
 4. The checker converts raw paths into aggregate counts and emits JSON.
 5. The skill either stays silent (`fresh`) or warns and offers a rebuild
    (`stale` or `error`).
@@ -117,12 +125,14 @@ Automated tests use temporary repositories and cover:
 
 1. unchanged corpus returns `fresh`;
 2. modified supported file returns `stale`;
-3. new supported file returns `stale`;
-4. deleted manifest file returns `stale`;
-5. ignored and `graphify-out/` files do not make the graph stale;
-6. missing or invalid manifest returns `error`;
-7. output contains counts but no absolute input paths;
-8. the checker does not modify graph artifacts.
+3. modified supported file with its original `mtime` restored still returns
+   `stale`;
+4. new supported file returns `stale`;
+5. deleted manifest file returns `stale`;
+6. ignored and `graphify-out/` files do not make the graph stale;
+7. missing or invalid manifest returns `error`;
+8. output contains counts but no absolute input paths;
+9. the checker does not modify graph artifacts.
 
 Skill validation uses the standard skill validator. A forward test will invoke
 the project skill on a representative source edit and verify that it warns and

@@ -64,6 +64,17 @@ class GraphifyStalenessCheckerTests(unittest.TestCase):
         self.assertEqual(result["status"], "stale")
         self.assertEqual(result["counts"]["modified"]["code"], 1)
 
+    def test_modified_file_with_restored_mtime_is_stale(self):
+        original = self.source.stat()
+        self.source.write_text("VALUE = 9\n", encoding="utf-8")
+        os.utime(
+            self.source,
+            ns=(original.st_atime_ns, original.st_mtime_ns),
+        )
+        result = self.check()
+        self.assertEqual(result["status"], "stale")
+        self.assertEqual(result["counts"]["modified"]["code"], 1)
+
     def test_new_supported_file_is_stale(self):
         (self.root / "new_module.py").write_text("NEW = True\n", encoding="utf-8")
         result = self.check()
