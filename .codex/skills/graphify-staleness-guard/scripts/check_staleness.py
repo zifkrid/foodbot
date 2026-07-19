@@ -44,18 +44,45 @@ def _normal_path(path: str | Path) -> str:
 _TEMP_CACHE_ROOT: Path | None = None
 
 
-def _temporary_cache_root() -> Path:
+def _is_within(path: Path, parent: Path) -> bool:
+    try:
+        path.relative_to(parent)
+    except ValueError:
+        return False
+    return True
+
+
+def _temporary_cache_root(root: Path) -> Path | None:
     global _TEMP_CACHE_ROOT
+    created = False
     if _TEMP_CACHE_ROOT is None:
-        _TEMP_CACHE_ROOT = Path(
-            tempfile.mkdtemp(prefix="graphify-staleness-guard-")
-        )
+        try:
+            _TEMP_CACHE_ROOT = Path(
+                tempfile.mkdtemp(prefix="graphify-staleness-guard-")
+            )
+        except OSError:
+            return None
+        created = True
+    try:
+        resolved_cache = _TEMP_CACHE_ROOT.resolve()
+        resolved_root = root.resolve()
+    except OSError:
+        resolved_cache = None
+    if (
+        resolved_cache is None
+        or _is_within(resolved_cache, resolved_root)
+    ):
+        if created:
+            shutil.rmtree(_TEMP_CACHE_ROOT, ignore_errors=True)
+            _TEMP_CACHE_ROOT = None
+        return None
+    if created:
         atexit.register(
             shutil.rmtree,
             _TEMP_CACHE_ROOT,
             ignore_errors=True,
         )
-    return _TEMP_CACHE_ROOT
+    return resolved_cache
 
 
 def _md5_file(path: Path) -> str:
@@ -111,7 +138,11 @@ def check(
         return _error("missing_graph")
     try:
         graph_data = json.loads(graph_path.read_text(encoding="utf-8"))
-        if not isinstance(graph_data, dict):
+        if (
+            not isinstance(graph_data, dict)
+            or not isinstance(graph_data.get("nodes"), list)
+            or not isinstance(graph_data.get("links"), list)
+        ):
             return _error("invalid_graph")
     except (OSError, json.JSONDecodeError):
         return _error("invalid_graph")
@@ -130,33 +161,53 @@ def check(
     except ModuleNotFoundError:
         return _error("graphify_unavailable")
 
+    cache_root = _temporary_cache_root(root)
+    if cache_root is None:
+        return _error("unsafe_temp_cache")
+
     original_office_converter = graphify_detect.convert_office_file
+    original_workspace_converter = (
+        graphify_detect.convert_google_workspace_file
+    )
+    conversion_requested = False
+
+    def block_conversion(*_args: object, **_kwargs: object) -> None:
+        nonlocal conversion_requested
+        conversion_requested = True
+        return None
+
+    corpus = None
+    loaded_manifest = None
+    detection_failed = False
     try:
-        graphify_detect.convert_office_file = lambda *_args, **_kwargs: None
+        graphify_detect.convert_office_file = block_conversion
+        graphify_detect.convert_google_workspace_file = block_conversion
         stderr = StringIO()
         with redirect_stderr(stderr):
             corpus = graphify_detect.detect(
                 root,
                 gitignore=True,
-                cache_root=_temporary_cache_root(),
-                google_workspace=False,
+                cache_root=cache_root,
+                google_workspace=True,
             )
         loaded_manifest = graphify_detect.load_manifest(
             str(manifest_path),
             root=root,
         )
     except Exception:
-        return _error("detection_failed")
+        detection_failed = True
     finally:
         graphify_detect.convert_office_file = original_office_converter
+        graphify_detect.convert_google_workspace_file = (
+            original_workspace_converter
+        )
 
+    if conversion_requested:
+        return _error("conversion_required")
+    if detection_failed or corpus is None or loaded_manifest is None:
+        return _error("detection_failed")
     if corpus.get("walk_errors"):
         return _error("detection_failed")
-    if any(
-        "office conversion failed" in item or "Google Workspace" in item
-        for item in corpus.get("skipped_sensitive", [])
-    ):
-        return _error("conversion_required")
 
     manifest_entries = {
         _normal_path(path): (path, entry)

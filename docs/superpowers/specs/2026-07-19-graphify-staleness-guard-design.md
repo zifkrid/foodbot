@@ -24,19 +24,22 @@ user and offer to rebuild it. Never rebuild without user approval.
 
 Use Graphify's manifest-backed content hashing while deliberately bypassing
 the timestamp fast path in `detect_incremental`. The guard calls
-`graphify.detect.detect(root, gitignore=True, cache_root=<temporary>)` to
-obtain Graphify's supported corpus, categories, ignore behavior, and
-sensitive-file exclusions without writing its stat cache into the repository.
+`graphify.detect.detect(root, gitignore=True, cache_root=<temporary>,
+google_workspace=True)` to obtain Graphify's supported corpus, categories,
+ignore behavior, and sensitive-file exclusions without writing its stat cache
+into the repository.
 It loads portable entries with `graphify.detect.load_manifest(..., root=root)`,
 computes an MD5 digest for every directly readable current corpus file, and
 compares that digest with the manifest's `ast_hash` regardless of `mtime`.
 
-Office and Google Workspace conversion are disabled during the check because
-Graphify may reuse or rewrite converted sidecars based on timestamps. The
-checker passes `google_workspace=False` explicitly so environment configuration
-cannot enable exports. If Graphify reports an Office or Google Workspace input
-that requires conversion, the checker returns `error` with reason
-`conversion_required`; it never reports such a corpus as `fresh`.
+Office and Google Workspace conversion are blocked structurally during the
+check because Graphify may reuse or rewrite converted sidecars based on
+timestamps. The checker temporarily replaces both conversion functions with a
+write-free blocker, enables Google Workspace classification, and records
+whether either function was requested. It restores both functions in a
+`finally` block. A conversion request returns `error` with reason
+`conversion_required`; detection never infers this state from human-readable
+diagnostic text and never reports such a corpus as `fresh`.
 
 ## Components
 
@@ -48,9 +51,9 @@ Create `.codex/skills/graphify-staleness-guard/` with:
 - `agents/openai.yaml` containing UI metadata;
 - `scripts/check_staleness.py` containing the deterministic check.
 
-The skill must trigger when Codex has modified project files in a repository
-that contains `graphify-out/`, and when Codex is about to finish or commit such
-work.
+The skill must trigger when Codex has modified relevant project files and when
+Codex is about to finish or commit such work, whether or not the project graph
+currently exists.
 
 ### Project instruction
 
@@ -60,21 +63,29 @@ Create a root `AGENTS.md` instruction requiring Codex to run the guard:
 2. before reporting completion;
 3. before creating a commit.
 
-The instruction applies only when `graphify-out/graph.json` exists.
+The instruction has no graph-exists precondition. The guard itself handles an
+absent graph as a fail-closed error and offers an initial build.
 
 ### Staleness checker
 
 `check_staleness.py` accepts a repository root and returns structured JSON.
-The skill resolves the Graphify interpreter from
-`graphify-out/.graphify_python` and invokes the checker with that interpreter.
-The checker verifies that the Graphify package is importable before scanning.
+The skill resolves the repository root first, builds every graph, interpreter
+pointer, and checker path from that root, and fails closed with
+`root_unavailable` if root resolution fails. It resolves the Graphify
+interpreter from `graphify-out/.graphify_python` and invokes the checker with
+that interpreter using Python's `-B` option. The checker verifies that the
+Graphify package is importable before scanning.
 
 Statuses:
 
 - `fresh`: no new, modified, or deleted corpus inputs;
 - `stale`: one or more inputs differ from the manifest;
 - `error`: the graph, manifest, interpreter, or Graphify installation is
-  missing or unreadable.
+  missing or unreadable, or the check cannot safely establish freshness.
+
+A parseable graph is valid only when its root is an object and both `nodes` and
+`links` are arrays. A missing graph returns `missing_graph`; it is never a
+silent no-op.
 
 The checker normalizes current corpus paths and loaded manifest paths to the
 same absolute, case-normalized form. A current path absent from the manifest is
@@ -89,8 +100,8 @@ exclude it, the checker does not report it as deleted.
 For `stale`, output only counts grouped by Graphify category and change type.
 Do not print sensitive or absolute file paths.
 
-For `error`, output a concise reason code and a safe remediation message. Do
-not silently treat an error as a fresh graph.
+For `error`, output a concise safe reason code. Do not silently treat an error
+as a fresh graph.
 
 ## Interaction
 
@@ -106,15 +117,18 @@ When the status is `fresh`, the guard remains silent unless the user explicitly
 asks for graph status.
 
 When the status is `error`, Codex explains that freshness could not be
-established and offers a full Graphify setup or rebuild.
+established. For `missing_graph`, it explains that the project graph is absent
+and offers an initial Graphify setup or build. For other safe errors, it offers
+a full Graphify setup or rebuild.
 
 ## Data flow
 
 1. `AGENTS.md` causes Codex to invoke the guard after relevant edits.
-2. The skill resolves the repository root and local Graphify interpreter.
+2. The skill resolves the repository root, anchors all project paths to it,
+   handles a missing graph, and resolves the local Graphify interpreter.
 3. The checker enumerates the current corpus with `detect()`, loads the portable
    manifest, and hashes every directly readable current corpus file. Detection
-   uses a temporary cache outside the repository and fails closed for
+   uses a verified temporary cache outside the repository and fails closed for
    conversion-backed inputs.
 4. The checker converts raw paths into aggregate counts and emits JSON.
 5. The skill either stays silent (`fresh`) or warns and offers a rebuild
@@ -124,6 +138,9 @@ established and offers a full Graphify setup or rebuild.
 
 - No background process is created.
 - No graph artifact is modified during the check.
+- The checker rejects any temporary cache equal to or contained by the
+  repository root with safe reason `unsafe_temp_cache`.
+- The skill invokes Python with `-B`, preventing interpreter bytecode writes.
 - Ignore rules and sensitive-file filtering come from Graphify detection.
 - Absolute paths and individual skipped-sensitive paths are never emitted.
 - Rebuilds require explicit user approval.
@@ -137,16 +154,19 @@ Automated tests use temporary repositories and cover:
 2. modified supported file returns `stale`;
 3. modified supported file with its original `mtime` restored still returns
    `stale`;
-4. a complete checker subprocess leaves every file under `graphify-out/`
+4. a complete checker subprocess leaves the complete fixture repository tree
    unchanged;
 5. Office and Google Workspace inputs return `error` with reason
    `conversion_required`;
 6. new supported file returns `stale`;
 7. deleted manifest file returns `stale`;
 8. ignored and `graphify-out/` files do not make the graph stale;
-9. missing or invalid manifest returns `error`;
-10. output contains counts but no absolute input paths;
-11. the checker does not modify graph artifacts.
+9. missing or invalid graph and manifest data returns `error`;
+10. an in-repository temporary cache returns `unsafe_temp_cache`;
+11. output contains counts but no absolute input paths;
+12. the checker does not modify graph artifacts;
+13. workflow contracts cover root-anchored paths, `-B`, missing-graph setup
+    offers, and exit-code-aware JSON parsing.
 
 Skill validation uses the standard skill validator. A forward test will invoke
 the project skill on a representative source edit and verify that it warns and
@@ -157,6 +177,7 @@ offers a rebuild without starting one.
 - The guard detects content changes using Graphify hashes, not timestamps
   alone.
 - It runs only within an active Codex task.
+- It fails closed and offers an initial build when the graph is absent.
 - It never starts `--watch`.
 - It never rebuilds without user approval.
 - It is project-local and committed with FoodBot.

@@ -3,6 +3,15 @@ import unittest
 
 
 class GraphifyStalenessSkillContractTests(unittest.TestCase):
+    def test_skill_description_is_trigger_only(self):
+        skill = Path(
+            ".codex/skills/graphify-staleness-guard/SKILL.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "description: Use when working in FoodBot after project files change",
+            skill,
+        )
+
     def test_project_instruction_requires_guard_after_edits_and_before_commit(self):
         instructions = Path("AGENTS.md").read_text(encoding="utf-8")
         self.assertIn("graphify-staleness-guard", instructions)
@@ -41,6 +50,53 @@ class GraphifyStalenessSkillContractTests(unittest.TestCase):
         self.assertIn("malformed stdout", skill)
         self.assertIn("unknown status", skill)
         self.assertIn("Treat each condition as `error`", skill)
+
+    def test_skill_anchors_all_paths_to_resolved_root_and_uses_no_bytecode(self):
+        skill = Path(
+            ".codex/skills/graphify-staleness-guard/SKILL.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn("root_unavailable", skill)
+        self.assertIn(
+            "$graph = Join-Path $root 'graphify-out\\graph.json'",
+            skill,
+        )
+        self.assertIn(
+            "$pointer = Join-Path $root 'graphify-out\\.graphify_python'",
+            skill,
+        )
+        self.assertIn(
+            "$checker = Join-Path $root "
+            "'.codex\\skills\\graphify-staleness-guard\\scripts\\check_staleness.py'",
+            skill,
+        )
+        self.assertIn("& $python -B $checker --root $root", skill)
+
+    def test_missing_graph_fails_closed_and_offers_initial_build(self):
+        skill = Path(
+            ".codex/skills/graphify-staleness-guard/SKILL.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn("missing_graph", skill)
+        self.assertIn("project graph is absent", skill)
+        self.assertIn("initial Graphify setup or build", skill)
+        self.assertNotIn("stop silently", skill)
+
+    def test_checker_exit_codes_are_parsed_without_losing_safe_errors(self):
+        skill = Path(
+            ".codex/skills/graphify-staleness-guard/SKILL.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            'exit code `2` accepts only valid JSON with `status: "error"`',
+            skill,
+        )
+        self.assertIn("preserve its safe `reason`", skill)
+        self.assertIn("other nonzero exit", skill)
+        self.assertIn("checker_failed", skill)
+        self.assertIn("invalid_checker_output", skill)
+
+    def test_project_instruction_runs_guard_even_when_graph_is_absent(self):
+        instructions = Path("AGENTS.md").read_text(encoding="utf-8")
+        self.assertNotIn("When `graphify-out/graph.json` exists", instructions)
+        self.assertIn("even when the project graph is absent", instructions)
 
 
 if __name__ == "__main__":

@@ -5,9 +5,15 @@
 Run this guard only inside an active Codex task. Outside an active Codex task,
 do not run it.
 
-When `graphify-out/graph.json` exists and you modify project files, use the
-project-local `graphify-staleness-guard` skill after modifying the files,
-before reporting completion, and before creating a commit.
+When you modify relevant project files, use the project-local
+`graphify-staleness-guard` skill:
+
+- after modifying the files;
+- before reporting completion;
+- before creating a commit;
+- even when the project graph is absent.
+
+The guard owns missing-graph handling.
 
 - If the guard reports `fresh`, continue silently.
 - If it reports `stale`, warn with aggregate counts and ask whether to rebuild.

@@ -1,4 +1,6 @@
 import importlib.util
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -23,6 +25,13 @@ SPEC = importlib.util.spec_from_file_location(
 checker = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
 SPEC.loader.exec_module(checker)
+
+
+def run_checker_main(root):
+    stdout = StringIO()
+    with redirect_stdout(stdout):
+        exit_code = checker.main(["--root", str(root)])
+    return exit_code, json.loads(stdout.getvalue())
 
 
 @unittest.skipUnless(save_manifest is not None, "Graphify is required")
@@ -110,15 +119,16 @@ class GraphifyStalenessCheckerTests(unittest.TestCase):
         self.check()
         self.assertEqual(graph.read_bytes(), before)
 
-    def test_checker_process_does_not_modify_graphify_output_tree(self):
+    def test_checker_process_does_not_modify_repository_tree(self):
         before = {
-            path.relative_to(self.out).as_posix(): path.read_bytes()
-            for path in self.out.rglob("*")
+            path.relative_to(self.root).as_posix(): path.read_bytes()
+            for path in self.root.rglob("*")
             if path.is_file()
         }
         completed = subprocess.run(
             [
                 sys.executable,
+                "-B",
                 str(CHECKER_PATH.resolve()),
                 "--root",
                 str(self.root),
@@ -129,41 +139,62 @@ class GraphifyStalenessCheckerTests(unittest.TestCase):
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
         after = {
-            path.relative_to(self.out).as_posix(): path.read_bytes()
-            for path in self.out.rglob("*")
+            path.relative_to(self.root).as_posix(): path.read_bytes()
+            for path in self.root.rglob("*")
             if path.is_file()
         }
         self.assertEqual(after, before)
 
     def test_office_input_fails_closed(self):
         (self.root / "brief.docx").write_bytes(b"not-a-real-office-file")
-        result = self.check()
+        import graphify.detect as graphify_detect
+
+        original_detect = graphify_detect.detect
+
+        def without_human_diagnostics(*args, **kwargs):
+            corpus = original_detect(*args, **kwargs)
+            corpus["skipped_sensitive"] = []
+            return corpus
+
+        with patch("graphify.detect.detect", side_effect=without_human_diagnostics):
+            result = self.check()
         self.assertEqual(result["status"], "error")
         self.assertEqual(result["reason"], "conversion_required")
 
     def test_google_workspace_input_fails_closed(self):
         (self.root / "brief.gdoc").write_text("{}", encoding="utf-8")
-        converted = self.out / "converted" / "brief.md"
+        import graphify.detect as graphify_detect
 
-        def fake_export(_source, converted_dir, **_kwargs):
-            converted_dir.mkdir(parents=True, exist_ok=True)
-            converted.write_text("exported", encoding="utf-8")
-            return converted
+        original_detect = graphify_detect.detect
 
-        with (
-            patch.dict(
-                os.environ,
-                {"GRAPHIFY_GOOGLE_WORKSPACE": "1"},
-            ),
-            patch(
-                "graphify.detect.convert_google_workspace_file",
-                side_effect=fake_export,
-            ),
+        def without_human_diagnostics(*args, **kwargs):
+            corpus = original_detect(*args, **kwargs)
+            corpus["skipped_sensitive"] = []
+            return corpus
+
+        with patch("graphify.detect.detect", side_effect=without_human_diagnostics):
+            result = self.check()
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["reason"], "conversion_required")
+        self.assertFalse((self.out / "converted").exists())
+
+    def test_conversion_request_takes_priority_over_later_detection_failure(self):
+        import graphify.detect as graphify_detect
+
+        def request_conversion_then_fail(*_args, **_kwargs):
+            graphify_detect.convert_office_file(
+                self.root / "brief.docx",
+                self.out / "converted",
+            )
+            raise RuntimeError("failure after conversion request")
+
+        with patch(
+            "graphify.detect.detect",
+            side_effect=request_conversion_then_fail,
         ):
             result = self.check()
         self.assertEqual(result["status"], "error")
         self.assertEqual(result["reason"], "conversion_required")
-        self.assertFalse(converted.exists())
 
 
 class GraphifyStalenessErrorTests(unittest.TestCase):
@@ -185,6 +216,34 @@ class GraphifyStalenessErrorTests(unittest.TestCase):
             result = checker.check(root)
         self.assertEqual(result["status"], "error")
         self.assertEqual(result["reason"], "invalid_graph")
+
+    def test_parseable_graph_without_required_arrays_is_error(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out = root / "graphify-out"
+            out.mkdir()
+            (out / "graph.json").write_text("{}", encoding="utf-8")
+            (out / "manifest.json").write_text("{}", encoding="utf-8")
+            exit_code, result = run_checker_main(root)
+        self.assertEqual(exit_code, 2)
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["reason"], "invalid_graph")
+
+    def test_cache_inside_repository_is_error(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out = root / "graphify-out"
+            out.mkdir()
+            (out / "graph.json").write_text(
+                '{"nodes": [], "links": []}', encoding="utf-8"
+            )
+            (out / "manifest.json").write_text("{}", encoding="utf-8")
+            unsafe_cache = root / "unsafe-cache"
+            with patch.object(checker, "_TEMP_CACHE_ROOT", unsafe_cache):
+                exit_code, result = run_checker_main(root)
+        self.assertEqual(exit_code, 2)
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["reason"], "unsafe_temp_cache")
 
     def test_missing_manifest_is_error(self):
         with TemporaryDirectory() as temporary:
