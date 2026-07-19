@@ -144,7 +144,7 @@ def check(
             or not isinstance(graph_data.get("links"), list)
         ):
             return _error("invalid_graph")
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return _error("invalid_graph")
 
     if not manifest_path.is_file():
@@ -153,7 +153,7 @@ def check(
         manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
         if not isinstance(manifest_data, dict):
             return _error("invalid_manifest")
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return _error("invalid_manifest")
 
     try:
@@ -165,10 +165,22 @@ def check(
     if cache_root is None:
         return _error("unsafe_temp_cache")
 
-    original_office_converter = graphify_detect.convert_office_file
-    original_workspace_converter = (
-        graphify_detect.convert_google_workspace_file
-    )
+    try:
+        original_office_converter = getattr(
+            graphify_detect,
+            "convert_office_file",
+        )
+        original_workspace_converter = getattr(
+            graphify_detect,
+            "convert_google_workspace_file",
+        )
+    except Exception:
+        return _error("graphify_unavailable")
+    if (
+        not callable(original_office_converter)
+        or not callable(original_workspace_converter)
+    ):
+        return _error("graphify_unavailable")
     conversion_requested = False
 
     def block_conversion(*_args: object, **_kwargs: object) -> None:
@@ -179,9 +191,27 @@ def check(
     corpus = None
     loaded_manifest = None
     detection_failed = False
+    attempted_patches: list[tuple[str, object]] = []
     try:
-        graphify_detect.convert_office_file = block_conversion
-        graphify_detect.convert_google_workspace_file = block_conversion
+        attempted_patches.append(
+            ("convert_office_file", original_office_converter)
+        )
+        setattr(
+            graphify_detect,
+            "convert_office_file",
+            block_conversion,
+        )
+        attempted_patches.append(
+            (
+                "convert_google_workspace_file",
+                original_workspace_converter,
+            )
+        )
+        setattr(
+            graphify_detect,
+            "convert_google_workspace_file",
+            block_conversion,
+        )
         stderr = StringIO()
         with redirect_stderr(stderr):
             corpus = graphify_detect.detect(
@@ -197,10 +227,11 @@ def check(
     except Exception:
         detection_failed = True
     finally:
-        graphify_detect.convert_office_file = original_office_converter
-        graphify_detect.convert_google_workspace_file = (
-            original_workspace_converter
-        )
+        for name, original in reversed(attempted_patches):
+            try:
+                setattr(graphify_detect, name, original)
+            except Exception:
+                detection_failed = True
 
     if conversion_requested:
         return _error("conversion_required")

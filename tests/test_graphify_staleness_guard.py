@@ -34,6 +34,17 @@ def run_checker_main(root):
     return exit_code, json.loads(stdout.getvalue())
 
 
+def snapshot_tree(root):
+    snapshot = {}
+    for path in root.rglob("*"):
+        relative = path.relative_to(root).as_posix()
+        if path.is_dir():
+            snapshot[f"{relative}/"] = None
+        elif path.is_file():
+            snapshot[relative] = path.read_bytes()
+    return snapshot
+
+
 @unittest.skipUnless(save_manifest is not None, "Graphify is required")
 class GraphifyStalenessCheckerTests(unittest.TestCase):
     def setUp(self):
@@ -120,11 +131,7 @@ class GraphifyStalenessCheckerTests(unittest.TestCase):
         self.assertEqual(graph.read_bytes(), before)
 
     def test_checker_process_does_not_modify_repository_tree(self):
-        before = {
-            path.relative_to(self.root).as_posix(): path.read_bytes()
-            for path in self.root.rglob("*")
-            if path.is_file()
-        }
+        before = snapshot_tree(self.root)
         completed = subprocess.run(
             [
                 sys.executable,
@@ -138,11 +145,7 @@ class GraphifyStalenessCheckerTests(unittest.TestCase):
             text=True,
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        after = {
-            path.relative_to(self.root).as_posix(): path.read_bytes()
-            for path in self.root.rglob("*")
-            if path.is_file()
-        }
+        after = snapshot_tree(self.root)
         self.assertEqual(after, before)
 
     def test_office_input_fails_closed(self):
@@ -217,6 +220,18 @@ class GraphifyStalenessErrorTests(unittest.TestCase):
         self.assertEqual(result["status"], "error")
         self.assertEqual(result["reason"], "invalid_graph")
 
+    def test_non_utf8_graph_is_safe_error(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out = root / "graphify-out"
+            out.mkdir()
+            (out / "graph.json").write_bytes(b"\xff\xfe")
+            (out / "manifest.json").write_text("{}", encoding="utf-8")
+            exit_code, result = run_checker_main(root)
+        self.assertEqual(exit_code, 2)
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["reason"], "invalid_graph")
+
     def test_parseable_graph_without_required_arrays_is_error(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -270,6 +285,71 @@ class GraphifyStalenessErrorTests(unittest.TestCase):
             result = checker.check(root, manifest)
         self.assertEqual(result["status"], "error")
         self.assertEqual(result["reason"], "invalid_manifest")
+
+    def test_non_utf8_manifest_is_safe_error(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out = root / "graphify-out"
+            out.mkdir()
+            (out / "graph.json").write_text(
+                '{"nodes": [], "links": []}', encoding="utf-8"
+            )
+            manifest = out / "manifest.json"
+            manifest.write_bytes(b"\xff\xfe")
+            exit_code, result = run_checker_main(root)
+        self.assertEqual(exit_code, 2)
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["reason"], "invalid_manifest")
+
+    @unittest.skipUnless(save_manifest is not None, "Graphify is required")
+    def test_missing_converter_attribute_is_safe_error(self):
+        import graphify.detect as graphify_detect
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out = root / "graphify-out"
+            out.mkdir()
+            (out / "graph.json").write_text(
+                '{"nodes": [], "links": []}', encoding="utf-8"
+            )
+            source = root / "app.py"
+            source.write_text("VALUE = 1\n", encoding="utf-8")
+            manifest = out / "manifest.json"
+            save_manifest({"code": [str(source)]}, str(manifest), root=root)
+            original = graphify_detect.convert_office_file
+            del graphify_detect.convert_office_file
+            try:
+                exit_code, result = run_checker_main(root)
+            finally:
+                graphify_detect.convert_office_file = original
+        self.assertEqual(exit_code, 2)
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["reason"], "graphify_unavailable")
+
+    @unittest.skipUnless(save_manifest is not None, "Graphify is required")
+    def test_incompatible_converter_attribute_is_safe_error(self):
+        import graphify.detect as graphify_detect
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out = root / "graphify-out"
+            out.mkdir()
+            (out / "graph.json").write_text(
+                '{"nodes": [], "links": []}', encoding="utf-8"
+            )
+            source = root / "app.py"
+            source.write_text("VALUE = 1\n", encoding="utf-8")
+            manifest = out / "manifest.json"
+            save_manifest({"code": [str(source)]}, str(manifest), root=root)
+            with patch.object(
+                graphify_detect,
+                "convert_google_workspace_file",
+                None,
+            ):
+                exit_code, result = run_checker_main(root)
+        self.assertEqual(exit_code, 2)
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["reason"], "graphify_unavailable")
 
 
 if __name__ == "__main__":
