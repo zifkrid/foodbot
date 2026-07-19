@@ -45,6 +45,19 @@ def snapshot_tree(root):
     return snapshot
 
 
+def empty_corpus():
+    return {
+        "files": {
+            "code": [],
+            "document": [],
+            "paper": [],
+            "image": [],
+            "video": [],
+        },
+        "walk_errors": [],
+    }
+
+
 @unittest.skipUnless(save_manifest is not None, "Graphify is required")
 class GraphifyStalenessCheckerTests(unittest.TestCase):
     def setUp(self):
@@ -382,6 +395,14 @@ class GraphifyStalenessErrorTests(unittest.TestCase):
     def test_malformed_corpus_shapes_are_safe_errors(self):
         valid_manifest = {}
         cases = {
+            "files is empty": {
+                "files": {},
+                "walk_errors": [],
+            },
+            "files is incomplete": {
+                "files": {"code": []},
+                "walk_errors": [],
+            },
             "corpus is not a mapping": [],
             "files is missing": {"walk_errors": []},
             "files is not a mapping": {
@@ -411,21 +432,24 @@ class GraphifyStalenessErrorTests(unittest.TestCase):
             manifest = out / "manifest.json"
             manifest.write_text("{}", encoding="utf-8")
             for label, corpus in cases.items():
-                with (
-                    self.subTest(label),
-                    patch("graphify.detect.detect", return_value=corpus),
-                    patch(
-                        "graphify.detect.load_manifest",
-                        return_value=valid_manifest,
-                    ),
-                ):
-                    result = checker.check(root, manifest)
-                self.assertEqual(result["status"], "error")
-                self.assertEqual(result["reason"], "detection_failed")
+                with self.subTest(label):
+                    with (
+                        patch(
+                            "graphify.detect.detect",
+                            return_value=corpus,
+                        ),
+                        patch(
+                            "graphify.detect.load_manifest",
+                            return_value=valid_manifest,
+                        ),
+                    ):
+                        result = checker.check(root, manifest)
+                    self.assertEqual(result["status"], "error")
+                    self.assertEqual(result["reason"], "detection_failed")
 
     @unittest.skipUnless(save_manifest is not None, "Graphify is required")
     def test_malformed_loaded_manifest_shapes_are_safe_errors(self):
-        valid_corpus = {"files": {}, "walk_errors": []}
+        valid_corpus = empty_corpus()
         cases = {
             "manifest is not a mapping": [],
             "manifest path is not text": {1: {}},
@@ -460,7 +484,7 @@ class GraphifyStalenessErrorTests(unittest.TestCase):
     def test_malformed_extension_constants_are_safe_errors(self):
         import graphify.detect as graphify_detect
 
-        valid_corpus = {"files": {}, "walk_errors": []}
+        valid_corpus = empty_corpus()
         constants = (
             "CODE_EXTENSIONS",
             "DOC_EXTENSIONS",

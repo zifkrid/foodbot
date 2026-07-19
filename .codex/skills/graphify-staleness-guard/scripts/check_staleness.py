@@ -164,6 +164,8 @@ def _validated_graphify_shapes(
         walk_errors = corpus.get("walk_errors")
         if not isinstance(files, Mapping):
             return None
+        if set(files) != _CORPUS_CATEGORIES:
+            return None
         if (
             not isinstance(walk_errors, (list, tuple))
             or not all(isinstance(item, str) for item in walk_errors)
