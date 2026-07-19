@@ -48,6 +48,11 @@ this contract:
   unknown status, or a status/exit-code mismatch becomes `error` with safe
   reason `invalid_checker_output`.
 
+For `fresh` or `stale`, require a totals object containing exactly `modified`, `added`, and `deleted`.
+Each value must be a non-negative JSON integer. Booleans are not integers. A
+missing, extra, negative, or non-integer total becomes `error` with safe reason
+`invalid_checker_output`.
+
 The checker-safe reasons are `missing_graph`, `invalid_graph`,
 `missing_manifest`, `invalid_manifest`, `graphify_unavailable`,
 `unsafe_temp_cache`, `detection_failed`, and `conversion_required`. Treat an

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+from collections.abc import Mapping
 from collections import defaultdict
 from contextlib import redirect_stderr
 import hashlib
@@ -57,8 +58,18 @@ def _temporary_cache_root(root: Path) -> Path | None:
     created = False
     if _TEMP_CACHE_ROOT is None:
         try:
+            system_temp_root = Path(tempfile.gettempdir()).resolve()
+            resolved_root = root.resolve()
+        except OSError:
+            return None
+        if _is_within(system_temp_root, resolved_root):
+            return None
+        try:
             _TEMP_CACHE_ROOT = Path(
-                tempfile.mkdtemp(prefix="graphify-staleness-guard-")
+                tempfile.mkdtemp(
+                    prefix="graphify-staleness-guard-",
+                    dir=system_temp_root,
+                )
             )
         except OSError:
             return None
@@ -94,7 +105,7 @@ def _md5_file(path: Path) -> str:
 
 
 def _manifest_ast_hash(entry: object) -> str:
-    if not isinstance(entry, dict):
+    if not isinstance(entry, Mapping):
         return ""
     value = entry.get("ast_hash")
     if not value:
@@ -123,6 +134,69 @@ def _deleted_category(
         if suffix in {item.lower() for item in extensions}:
             return category
     return "unknown"
+
+
+_CORPUS_CATEGORIES = frozenset(
+    {"code", "document", "paper", "image", "video"}
+)
+_EXTENSION_CONSTANTS = (
+    "CODE_EXTENSIONS",
+    "DOC_EXTENSIONS",
+    "PAPER_EXTENSIONS",
+    "IMAGE_EXTENSIONS",
+    "VIDEO_EXTENSIONS",
+)
+
+
+def _validated_graphify_shapes(
+    graphify_detect: object,
+    corpus: object,
+    loaded_manifest: object,
+) -> tuple[
+    Mapping[str, list[str] | tuple[str, ...]],
+    Mapping[str, Mapping[str, object]],
+    dict[str, frozenset[str]],
+] | None:
+    try:
+        if not isinstance(corpus, Mapping):
+            return None
+        files = corpus.get("files")
+        walk_errors = corpus.get("walk_errors")
+        if not isinstance(files, Mapping):
+            return None
+        if (
+            not isinstance(walk_errors, (list, tuple))
+            or not all(isinstance(item, str) for item in walk_errors)
+        ):
+            return None
+        for category, paths in files.items():
+            if category not in _CORPUS_CATEGORIES:
+                return None
+            if (
+                not isinstance(paths, (list, tuple))
+                or not all(isinstance(path, str) for path in paths)
+            ):
+                return None
+
+        if not isinstance(loaded_manifest, Mapping):
+            return None
+        for path, entry in loaded_manifest.items():
+            if not isinstance(path, str) or not isinstance(entry, Mapping):
+                return None
+
+        extensions: dict[str, frozenset[str]] = {}
+        for name in _EXTENSION_CONSTANTS:
+            value = getattr(graphify_detect, name)
+            if (
+                not isinstance(value, (list, tuple, set, frozenset))
+                or not all(isinstance(item, str) for item in value)
+            ):
+                return None
+            extensions[name] = frozenset(value)
+    except Exception:
+        return None
+
+    return files, loaded_manifest, extensions
 
 
 def check(
@@ -237,13 +311,24 @@ def check(
         return _error("conversion_required")
     if detection_failed or corpus is None or loaded_manifest is None:
         return _error("detection_failed")
-    if corpus.get("walk_errors"):
+    validated = _validated_graphify_shapes(
+        graphify_detect,
+        corpus,
+        loaded_manifest,
+    )
+    if validated is None:
+        return _error("detection_failed")
+    files, loaded_manifest, extensions = validated
+    if corpus["walk_errors"]:
         return _error("detection_failed")
 
-    manifest_entries = {
-        _normal_path(path): (path, entry)
-        for path, entry in loaded_manifest.items()
-    }
+    try:
+        manifest_entries = {
+            _normal_path(path): (path, entry)
+            for path, entry in loaded_manifest.items()
+        }
+    except Exception:
+        return _error("detection_failed")
     current_keys: set[str] = set()
     counts: dict[str, defaultdict[str, int]] = {
         "added": defaultdict(int),
@@ -252,7 +337,7 @@ def check(
     }
 
     try:
-        for category, paths in corpus.get("files", {}).items():
+        for category, paths in files.items():
             for path in paths:
                 normal = _normal_path(path)
                 current_keys.add(normal)
@@ -264,7 +349,7 @@ def check(
                 stored_hash = _manifest_ast_hash(stored[1])
                 if not stored_hash or current_hash != stored_hash:
                     counts["modified"][category] += 1
-    except OSError:
+    except Exception:
         return _error("detection_failed")
 
     for normal, (path, _) in manifest_entries.items():
@@ -277,11 +362,11 @@ def check(
             pass
         category = _deleted_category(
             path,
-            code_extensions=graphify_detect.CODE_EXTENSIONS,
-            document_extensions=graphify_detect.DOC_EXTENSIONS,
-            paper_extensions=graphify_detect.PAPER_EXTENSIONS,
-            image_extensions=graphify_detect.IMAGE_EXTENSIONS,
-            video_extensions=graphify_detect.VIDEO_EXTENSIONS,
+            code_extensions=extensions["CODE_EXTENSIONS"],
+            document_extensions=extensions["DOC_EXTENSIONS"],
+            paper_extensions=extensions["PAPER_EXTENSIONS"],
+            image_extensions=extensions["IMAGE_EXTENSIONS"],
+            video_extensions=extensions["VIDEO_EXTENSIONS"],
         )
         counts["deleted"][category] += 1
 

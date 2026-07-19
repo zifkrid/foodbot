@@ -93,6 +93,22 @@ class GraphifyStalenessSkillContractTests(unittest.TestCase):
         self.assertIn("checker_failed", skill)
         self.assertIn("invalid_checker_output", skill)
 
+    def test_fresh_and_stale_require_exact_non_negative_integer_totals(self):
+        skill = Path(
+            ".codex/skills/graphify-staleness-guard/SKILL.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "totals object containing exactly `modified`, `added`, and `deleted`",
+            skill,
+        )
+        self.assertIn("non-negative JSON integer", skill)
+        self.assertIn("Booleans are not integers", skill)
+        self.assertIn(
+            "missing, extra, negative, or non-integer total",
+            skill,
+        )
+        self.assertIn("invalid_checker_output", skill)
+
     def test_project_instruction_runs_guard_even_when_graph_is_absent(self):
         instructions = Path("AGENTS.md").read_text(encoding="utf-8")
         self.assertNotIn("When `graphify-out/graph.json` exists", instructions)

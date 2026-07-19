@@ -260,6 +260,33 @@ class GraphifyStalenessErrorTests(unittest.TestCase):
         self.assertEqual(result["status"], "error")
         self.assertEqual(result["reason"], "unsafe_temp_cache")
 
+    def test_unsafe_system_temp_is_rejected_before_mkdtemp(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out = root / "graphify-out"
+            out.mkdir()
+            (out / "graph.json").write_text(
+                '{"nodes": [], "links": []}', encoding="utf-8"
+            )
+            (out / "manifest.json").write_text("{}", encoding="utf-8")
+            before = snapshot_tree(root)
+            with (
+                patch.object(checker, "_TEMP_CACHE_ROOT", None),
+                patch.object(
+                    checker.tempfile,
+                    "gettempdir",
+                    return_value=str(root),
+                ),
+                patch.object(checker.tempfile, "mkdtemp") as make_temp,
+            ):
+                exit_code, result = run_checker_main(root)
+            after = snapshot_tree(root)
+        self.assertEqual(exit_code, 2)
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["reason"], "unsafe_temp_cache")
+        make_temp.assert_not_called()
+        self.assertEqual(after, before)
+
     def test_missing_manifest_is_error(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -350,6 +377,122 @@ class GraphifyStalenessErrorTests(unittest.TestCase):
         self.assertEqual(exit_code, 2)
         self.assertEqual(result["status"], "error")
         self.assertEqual(result["reason"], "graphify_unavailable")
+
+    @unittest.skipUnless(save_manifest is not None, "Graphify is required")
+    def test_malformed_corpus_shapes_are_safe_errors(self):
+        valid_manifest = {}
+        cases = {
+            "corpus is not a mapping": [],
+            "files is missing": {"walk_errors": []},
+            "files is not a mapping": {
+                "files": [],
+                "walk_errors": [],
+            },
+            "category is not text": {
+                "files": {1: []},
+                "walk_errors": [],
+            },
+            "paths are not a collection": {
+                "files": {"code": "app.py"},
+                "walk_errors": [],
+            },
+            "path is not text": {
+                "files": {"code": [1]},
+                "walk_errors": [],
+            },
+        }
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out = root / "graphify-out"
+            out.mkdir()
+            (out / "graph.json").write_text(
+                '{"nodes": [], "links": []}', encoding="utf-8"
+            )
+            manifest = out / "manifest.json"
+            manifest.write_text("{}", encoding="utf-8")
+            for label, corpus in cases.items():
+                with (
+                    self.subTest(label),
+                    patch("graphify.detect.detect", return_value=corpus),
+                    patch(
+                        "graphify.detect.load_manifest",
+                        return_value=valid_manifest,
+                    ),
+                ):
+                    result = checker.check(root, manifest)
+                self.assertEqual(result["status"], "error")
+                self.assertEqual(result["reason"], "detection_failed")
+
+    @unittest.skipUnless(save_manifest is not None, "Graphify is required")
+    def test_malformed_loaded_manifest_shapes_are_safe_errors(self):
+        valid_corpus = {"files": {}, "walk_errors": []}
+        cases = {
+            "manifest is not a mapping": [],
+            "manifest path is not text": {1: {}},
+            "manifest entry is not a mapping": {"app.py": []},
+        }
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out = root / "graphify-out"
+            out.mkdir()
+            (out / "graph.json").write_text(
+                '{"nodes": [], "links": []}', encoding="utf-8"
+            )
+            manifest = out / "manifest.json"
+            manifest.write_text("{}", encoding="utf-8")
+            for label, loaded_manifest in cases.items():
+                with (
+                    self.subTest(label),
+                    patch(
+                        "graphify.detect.detect",
+                        return_value=valid_corpus,
+                    ),
+                    patch(
+                        "graphify.detect.load_manifest",
+                        return_value=loaded_manifest,
+                    ),
+                ):
+                    result = checker.check(root, manifest)
+                self.assertEqual(result["status"], "error")
+                self.assertEqual(result["reason"], "detection_failed")
+
+    @unittest.skipUnless(save_manifest is not None, "Graphify is required")
+    def test_malformed_extension_constants_are_safe_errors(self):
+        import graphify.detect as graphify_detect
+
+        valid_corpus = {"files": {}, "walk_errors": []}
+        constants = (
+            "CODE_EXTENSIONS",
+            "DOC_EXTENSIONS",
+            "PAPER_EXTENSIONS",
+            "IMAGE_EXTENSIONS",
+            "VIDEO_EXTENSIONS",
+        )
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out = root / "graphify-out"
+            out.mkdir()
+            (out / "graph.json").write_text(
+                '{"nodes": [], "links": []}', encoding="utf-8"
+            )
+            manifest = out / "manifest.json"
+            manifest.write_text("{}", encoding="utf-8")
+            for name in constants:
+                with (
+                    self.subTest(name),
+                    patch(
+                        "graphify.detect.detect",
+                        return_value=valid_corpus,
+                    ),
+                    patch(
+                        "graphify.detect.load_manifest",
+                        return_value={},
+                    ),
+                    patch.object(graphify_detect, name, None),
+                ):
+                    result = checker.check(root, manifest)
+                self.assertEqual(result["status"], "error")
+                self.assertEqual(result["reason"], "detection_failed")
 
 
 if __name__ == "__main__":
