@@ -1,0 +1,139 @@
+# Graphify Staleness Guard — Design
+
+## Context
+
+FoodBot stores a generated knowledge graph in `graphify-out/`. The native
+Graphify watcher is unsuitable for the project because a wave of filesystem
+events can cause repeated no-op rebuild checks. The project needs an
+agent-driven guard with no background process.
+
+## Goal
+
+After Codex changes supported project files, and before it finishes or commits
+the task, detect whether the checked-in graph is stale. If it is stale, warn the
+user and offer to rebuild it. Never rebuild without user approval.
+
+## Non-goals
+
+- Monitor files while Codex is inactive.
+- Run a daemon, watcher, scheduled task, or Git hook.
+- Replace the Graphify extraction or rebuild pipeline.
+- Infer graph freshness from timestamps alone.
+
+## Selected approach
+
+Use Graphify's manifest-backed content hashing. The guard calls
+`graphify.detect.detect_incremental(..., kind="ast")`, which scans the current
+supported corpus, compares content hashes with `graphify-out/manifest.json`,
+and reports new, modified, and deleted inputs. This preserves Graphify's own
+file-type support, ignore behavior, sensitive-file exclusions, and portable
+manifest semantics.
+
+## Components
+
+### Project skill
+
+Create `.codex/skills/graphify-staleness-guard/` with:
+
+- `SKILL.md` containing trigger conditions and the warning workflow;
+- `agents/openai.yaml` containing UI metadata;
+- `scripts/check_staleness.py` containing the deterministic check.
+
+The skill must trigger when Codex has modified project files in a repository
+that contains `graphify-out/`, and when Codex is about to finish or commit such
+work.
+
+### Project instruction
+
+Create a root `AGENTS.md` instruction requiring Codex to run the guard:
+
+1. after modifying supported project files;
+2. before reporting completion;
+3. before creating a commit.
+
+The instruction applies only when `graphify-out/graph.json` exists.
+
+### Staleness checker
+
+`check_staleness.py` accepts a repository root and returns structured JSON.
+The skill resolves the Graphify interpreter from
+`graphify-out/.graphify_python` and invokes the checker with that interpreter.
+The checker verifies that the Graphify package is importable before scanning.
+
+Statuses:
+
+- `fresh`: no new, modified, or deleted corpus inputs;
+- `stale`: one or more inputs differ from the manifest;
+- `error`: the graph, manifest, interpreter, or Graphify installation is
+  missing or unreadable.
+
+Graphify reports new and modified inputs in one collection. The checker splits
+them by testing whether each portable path already exists in the loaded
+manifest: absent entries are `added`, existing entries are `modified`.
+For `stale`, output only counts grouped by Graphify category and change type.
+Do not print sensitive or absolute file paths.
+
+For `error`, output a concise reason code and a safe remediation message. Do
+not silently treat an error as a fresh graph.
+
+## Interaction
+
+When the status is `stale`, Codex says:
+
+> Граф устарел: изменено N, добавлено N, удалено N файлов. Пересобрать граф сейчас?
+
+Codex waits for approval. A negative answer leaves the graph unchanged and
+reports the outstanding stale state. A positive answer hands control to the
+existing `graphify` skill and verifies graph integrity after rebuilding.
+
+When the status is `fresh`, the guard remains silent unless the user explicitly
+asks for graph status.
+
+When the status is `error`, Codex explains that freshness could not be
+established and offers a full Graphify setup or rebuild.
+
+## Data flow
+
+1. `AGENTS.md` causes Codex to invoke the guard after relevant edits.
+2. The skill resolves the repository root and local Graphify interpreter.
+3. The checker calls Graphify incremental detection against the portable
+   manifest.
+4. The checker converts raw paths into aggregate counts and emits JSON.
+5. The skill either stays silent (`fresh`) or warns and offers a rebuild
+   (`stale` or `error`).
+
+## Safety
+
+- No background process is created.
+- No graph artifact is modified during the check.
+- Ignore rules and sensitive-file filtering come from Graphify detection.
+- Absolute paths and individual skipped-sensitive paths are never emitted.
+- Rebuilds require explicit user approval.
+- Existing uncommitted graph artifacts are preserved.
+
+## Testing
+
+Automated tests use temporary repositories and cover:
+
+1. unchanged corpus returns `fresh`;
+2. modified supported file returns `stale`;
+3. new supported file returns `stale`;
+4. deleted manifest file returns `stale`;
+5. ignored and `graphify-out/` files do not make the graph stale;
+6. missing or invalid manifest returns `error`;
+7. output contains counts but no absolute input paths;
+8. the checker does not modify graph artifacts.
+
+Skill validation uses the standard skill validator. A forward test will invoke
+the project skill on a representative source edit and verify that it warns and
+offers a rebuild without starting one.
+
+## Acceptance criteria
+
+- The guard detects content changes using Graphify hashes, not timestamps
+  alone.
+- It runs only within an active Codex task.
+- It never starts `--watch`.
+- It never rebuilds without user approval.
+- It is project-local and committed with FoodBot.
+- All checker tests and skill validation pass.
