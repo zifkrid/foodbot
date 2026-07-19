@@ -6,6 +6,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 try:
     from graphify.detect import save_manifest
@@ -142,9 +143,27 @@ class GraphifyStalenessCheckerTests(unittest.TestCase):
 
     def test_google_workspace_input_fails_closed(self):
         (self.root / "brief.gdoc").write_text("{}", encoding="utf-8")
-        result = self.check()
+        converted = self.out / "converted" / "brief.md"
+
+        def fake_export(_source, converted_dir, **_kwargs):
+            converted_dir.mkdir(parents=True, exist_ok=True)
+            converted.write_text("exported", encoding="utf-8")
+            return converted
+
+        with (
+            patch.dict(
+                os.environ,
+                {"GRAPHIFY_GOOGLE_WORKSPACE": "1"},
+            ),
+            patch(
+                "graphify.detect.convert_google_workspace_file",
+                side_effect=fake_export,
+            ),
+        ):
+            result = self.check()
         self.assertEqual(result["status"], "error")
         self.assertEqual(result["reason"], "conversion_required")
+        self.assertFalse(converted.exists())
 
 
 class GraphifyStalenessErrorTests(unittest.TestCase):

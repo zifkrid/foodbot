@@ -31,11 +31,12 @@ It loads portable entries with `graphify.detect.load_manifest(..., root=root)`,
 computes an MD5 digest for every directly readable current corpus file, and
 compares that digest with the manifest's `ast_hash` regardless of `mtime`.
 
-Office conversion is disabled during the check because Graphify may reuse or
-rewrite converted sidecars based on timestamps. If Graphify reports an Office
-or Google Workspace input that requires conversion, the checker returns
-`error` with reason `conversion_required`; it never reports such a corpus as
-`fresh`.
+Office and Google Workspace conversion are disabled during the check because
+Graphify may reuse or rewrite converted sidecars based on timestamps. The
+checker passes `google_workspace=False` explicitly so environment configuration
+cannot enable exports. If Graphify reports an Office or Google Workspace input
+that requires conversion, the checker returns `error` with reason
+`conversion_required`; it never reports such a corpus as `fresh`.
 
 ## Components
 

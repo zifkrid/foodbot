@@ -139,6 +139,7 @@ def check(
                 root,
                 gitignore=True,
                 cache_root=_temporary_cache_root(),
+                google_workspace=False,
             )
         loaded_manifest = graphify_detect.load_manifest(
             str(manifest_path),
