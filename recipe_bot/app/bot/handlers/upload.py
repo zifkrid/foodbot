@@ -15,9 +15,10 @@ from app.db.database import session_maker
 from app.services.draft_service import DraftService, DraftUnavailableError
 from app.services.file_storage import FileStorage, UnsupportedFileTypeError
 from app.services.llm_recipe_parser import LLMRecipeParser
-from app.services.ocr_service import OCRService
+from app.services.ocr_executor import OCRExecutor, OCRTimeout, OCRUnavailable
 from app.services.recipe_parser import RecipeParser
 from app.services.recipe_service import RecipeService
+from app.services.upload_policy import UploadLimits, UploadRejected, validate_download
 
 router = Router()
 
@@ -33,6 +34,17 @@ class MediaGroupDraft:
 
 MEDIA_GROUPS: dict[str, MediaGroupDraft] = {}
 MEDIA_GROUP_DELAY_SECONDS = 1.2
+UPLOAD_LIMITS = UploadLimits(
+    max_bytes=settings.max_upload_size_bytes,
+    max_pdf_pages=settings.max_pdf_pages,
+    max_image_pixels=settings.max_image_pixels,
+    pdf_dpi=settings.ocr_pdf_dpi,
+)
+OCR_EXECUTOR = OCRExecutor(
+    max_workers=settings.ocr_max_workers,
+    max_chars=settings.max_ocr_chars,
+    pdf_dpi=settings.ocr_pdf_dpi,
+)
 
 
 @router.message(F.document | F.photo)
@@ -91,9 +103,15 @@ async def _process_upload_messages(
             storage = FileStorage(settings.upload_dir, settings.max_upload_size_bytes)
             file_paths = []
             for upload_message in messages:
-                file_paths.append(await storage.save_from_message(upload_message))
+                file_path = await storage.save_from_message(upload_message)
+                await _validate_saved_upload(storage, upload_message, file_path)
+                file_paths.append(file_path)
             await status.edit_text("Распознаю рецепт...")
-            ocr_text = OCRService().extract_texts(file_paths)
+            loop = asyncio.get_running_loop()
+            ocr_text = await OCR_EXECUTOR.extract(
+                file_paths,
+                deadline=loop.time() + settings.ocr_timeout_seconds,
+            )
             parser_warning = None
 
             await status.edit_text("Разбираю ингредиенты и шаги...")
@@ -136,8 +154,28 @@ async def _process_upload_messages(
         )
     except UnsupportedFileTypeError:
         await message.answer("Поддерживаются только файлы .jpg, .jpeg, .png и .pdf.", reply_markup=main_menu_keyboard())
+    except UploadRejected:
+        await message.answer(
+            "Файл не прошёл проверку формата или безопасных ограничений.",
+            reply_markup=main_menu_keyboard(),
+        )
+    except OCRTimeout:
+        await message.answer(
+            "Распознавание заняло слишком много времени. Попробуйте файл меньшего размера.",
+            reply_markup=main_menu_keyboard(),
+        )
+    except OCRUnavailable:
+        await message.answer(
+            "Не удалось распознать файл. Проверьте его и попробуйте снова.",
+            reply_markup=main_menu_keyboard(),
+        )
     except ValueError as exc:
         await message.answer(f"Не удалось сохранить рецепт: {exc}", reply_markup=main_menu_keyboard())
+
+
+async def _validate_saved_upload(storage: FileStorage, message: Message, path: Path):
+    metadata = storage.metadata_from_message(message)
+    return await asyncio.to_thread(validate_download, path, metadata, UPLOAD_LIMITS)
 
 
 def _format_source_file_paths(paths: list[Path]) -> str:

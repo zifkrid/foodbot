@@ -10,7 +10,13 @@ class Settings(BaseSettings):
     bot_token: str = Field(..., alias="BOT_TOKEN")
     database_url: str = Field("sqlite+aiosqlite:///./data/recipes.db", alias="DATABASE_URL")
     upload_dir: Path = Field(Path("./uploads"), alias="UPLOAD_DIR")
-    max_upload_size_mb: int = Field(20, alias="MAX_UPLOAD_SIZE_MB")
+    max_upload_size_mb: int = Field(20, alias="MAX_UPLOAD_SIZE_MB", gt=0)
+    max_pdf_pages: int = Field(12, alias="MAX_PDF_PAGES", gt=0)
+    max_image_pixels: int = Field(24_000_000, alias="MAX_IMAGE_PIXELS", gt=0)
+    max_ocr_chars: int = Field(50_000, alias="MAX_OCR_CHARS", gt=0)
+    ocr_timeout_seconds: float = Field(45.0, alias="OCR_TIMEOUT_SECONDS", gt=0)
+    ocr_max_workers: int = Field(2, alias="OCR_MAX_WORKERS", gt=0)
+    ocr_pdf_dpi: int = Field(150, alias="OCR_PDF_DPI", gt=0)
     allowed_telegram_user_ids: Annotated[set[int], NoDecode] = Field(
         default_factory=set, alias="ALLOWED_TELEGRAM_USER_IDS"
     )

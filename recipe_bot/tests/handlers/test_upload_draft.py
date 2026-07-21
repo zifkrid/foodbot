@@ -1,10 +1,12 @@
 from contextlib import AbstractAsyncContextManager
+import threading
 from types import SimpleNamespace
 
 import pytest
 
 from app.bot.handlers import upload
 from app.bot.keyboards import upload_draft_keyboard
+from app.services.upload_policy import UploadMetadata, ValidatedUpload
 
 
 class _SessionContext(AbstractAsyncContextManager):
@@ -76,6 +78,32 @@ class _LegacyRecipeService:
             number_in_category=2,
             category=kwargs["category"],
         )
+
+
+@pytest.mark.asyncio
+async def test_saved_download_is_validated_with_telegram_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    metadata = UploadMetadata("recipe.pdf", "application/pdf", 123)
+    path = type("Path", (), {})()
+    storage = SimpleNamespace(metadata_from_message=lambda _message: metadata)
+    captured: list[tuple[object, UploadMetadata, object]] = []
+    validation_threads: list[int] = []
+    event_loop_thread = threading.get_ident()
+    limits = object()
+
+    def validate(actual_path, actual_metadata, actual_limits):
+        validation_threads.append(threading.get_ident())
+        captured.append((actual_path, actual_metadata, actual_limits))
+        return ValidatedUpload(actual_path, "application/pdf", 123, 1, 0)
+
+    monkeypatch.setattr(upload, "validate_download", validate)
+    monkeypatch.setattr(upload, "UPLOAD_LIMITS", limits)
+
+    await upload._validate_saved_upload(storage, object(), path)
+
+    assert captured == [(path, metadata, limits)]
+    assert validation_threads != [event_loop_thread]
 
 
 @pytest.mark.asyncio

@@ -3,6 +3,8 @@ from uuid import uuid4
 
 from aiogram.types import Message
 
+from app.services.upload_policy import UploadMetadata
+
 
 SUPPORTED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".pdf"}
 
@@ -16,6 +18,23 @@ class FileStorage:
         self.upload_dir = upload_dir
         self.max_size_bytes = max_size_bytes
         self.upload_dir.mkdir(parents=True, exist_ok=True)
+
+    @staticmethod
+    def metadata_from_message(message: Message) -> UploadMetadata:
+        if message.document:
+            return UploadMetadata(
+                file_name=message.document.file_name or "",
+                mime_type=message.document.mime_type,
+                declared_size=message.document.file_size,
+            )
+        if message.photo:
+            photo = message.photo[-1]
+            return UploadMetadata(
+                file_name="telegram-photo.jpg",
+                mime_type="image/jpeg",
+                declared_size=photo.file_size,
+            )
+        raise UnsupportedFileTypeError("")
 
     async def save_from_message(self, message: Message) -> Path:
         if message.document:
