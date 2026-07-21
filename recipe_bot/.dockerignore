@@ -9,6 +9,7 @@ __pycache__/
 .coverage
 coverage.xml
 htmlcov/
+foodbot-sbom.cdx.json
 data/
 uploads/
 backups/

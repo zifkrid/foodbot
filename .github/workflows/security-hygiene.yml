@@ -17,25 +17,4 @@ jobs:
           fetch-depth: 0
 
       - name: Reject tracked secrets and runtime artifacts
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          forbidden_artifacts="$(
-            git ls-files \
-              | grep -Ei '(^|/)\.env($|\.)|\.db$|(^|/)uploads/.*\.(jpg|jpeg|png|gif|webp|pdf)$|\.log$' \
-              | grep -Ev '(^|/)\.env\.example$' \
-              || true
-          )"
-          if [[ -n "$forbidden_artifacts" ]]; then
-            echo "Tracked runtime artifacts are not allowed:"
-            echo "$forbidden_artifacts"
-            exit 1
-          fi
-
-          secret_files="$(git grep -IlE '(gh[pousr]_[A-Za-z0-9_]{36,}|github_pat_[A-Za-z0-9_]{20,}|sk-(proj-)?[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA|EC|OPENSSH|DSA|PGP) PRIVATE KEY-----|[0-9]{8,12}:[A-Za-z0-9_-]{30,})' || true)"
-          if [[ -n "$secret_files" ]]; then
-            echo "Potential secret pattern found in tracked source files:"
-            echo "$secret_files"
-            exit 1
-          fi
+        run: python3 recipe_bot/scripts/check_repository_hygiene.py

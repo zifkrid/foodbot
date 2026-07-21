@@ -26,6 +26,7 @@ jobs:
       OPENAI_API_KEY: ""
       DATABASE_URL: sqlite+aiosqlite:///${{ runner.temp }}/foodbot-quality.db
       UPLOAD_DIR: ${{ runner.temp }}/foodbot-uploads
+      FOODBOT_ENV_FILE: ${{ runner.temp }}/foodbot-quality/does-not-exist.env
     steps:
       - name: Check out repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -36,6 +37,12 @@ jobs:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: recipe_bot/requirements.lock
+
+      - name: Prepare disposable quality paths
+        run: |
+          mkdir -p "$(dirname "$FOODBOT_ENV_FILE")"
+          rm -f -- "$FOODBOT_ENV_FILE"
+          test ! -e "$FOODBOT_ENV_FILE"
 
       - name: Install locked dependencies
         run: python -m pip install --require-hashes -r requirements.lock
@@ -88,27 +95,7 @@ jobs:
           fetch-depth: 0
 
       - name: Secret and runtime-artifact scan
-        shell: bash
-        run: |
-          set -euo pipefail
-          forbidden_artifacts="$(
-            git ls-files \
-              | grep -Ei '(^|/)\.env($|\.)|\.db$|(^|/)uploads/.*\.(jpg|jpeg|png|gif|webp|pdf)$|\.log$' \
-              | grep -Ev '(^|/)\.env\.example$' \
-              || true
-          )"
-          if [[ -n "$forbidden_artifacts" ]]; then
-            echo "Tracked runtime artifacts are not allowed:"
-            echo "$forbidden_artifacts"
-            exit 1
-          fi
-
-          secret_files="$(git grep -IlE '(gh[pousr]_[A-Za-z0-9_]{36,}|github_pat_[A-Za-z0-9_]{20,}|sk-(proj-)?[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA|EC|OPENSSH|DSA|PGP) PRIVATE KEY-----|[0-9]{8,12}:[A-Za-z0-9_-]{30,})' || true)"
-          if [[ -n "$secret_files" ]]; then
-            echo "Potential secret pattern found in tracked source files:"
-            echo "$secret_files"
-            exit 1
-          fi
+        run: python3 recipe_bot/scripts/check_repository_hygiene.py
 
   container-quality:
     runs-on: ubuntu-24.04
@@ -120,31 +107,32 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
 
       - name: Docker build
+        id: image
         run: |
-          : > .env
-          docker compose build
+          compose_env="${RUNNER_TEMP}/foodbot-compose.env"
+          : > "$compose_env"
+          docker compose --env-file "$compose_env" --file docker-compose.quality.yml build
+          echo "id=$(docker compose --env-file "$compose_env" --file docker-compose.quality.yml images -q bot)" >> "$GITHUB_OUTPUT"
 
       - name: Generate image SBOM
-        run: |
-          image_id="$(docker compose images -q bot)"
-          docker run --rm \
-            -v /var/run/docker.sock:/var/run/docker.sock \
-            -v "$PWD:/workspace" \
-            aquasec/trivy:0.58.2 image \
-            --format cyclonedx \
-            --output /workspace/foodbot-sbom.cdx.json \
-            "$image_id"
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          scan-type: image
+          image-ref: ${{ steps.image.outputs.id }}
+          format: cyclonedx
+          output: recipe_bot/foodbot-sbom.cdx.json
+          exit-code: "0"
+          version: v0.70.0
 
       - name: Trivy image scan
-        run: |
-          image_id="$(docker compose images -q bot)"
-          docker run --rm \
-            -v /var/run/docker.sock:/var/run/docker.sock \
-            aquasec/trivy:0.58.2 image \
-            --exit-code 1 \
-            --ignore-unfixed \
-            --severity HIGH,CRITICAL \
-            "$image_id"
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          scan-type: image
+          image-ref: ${{ steps.image.outputs.id }}
+          format: table
+          exit-code: "1"
+          severity: HIGH,CRITICAL
+          version: v0.70.0
 
       - name: Publish SBOM artifact
         uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08

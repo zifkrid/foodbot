@@ -27,7 +27,6 @@ exclude = [
   "app/bot/handlers/upload.py",
   "app/db/database.py",
   "app/db/migrations/env.py",
-  "app/db/migrations/versions/",
   "app/services/draft_service.py",
   "app/services/file_cleanup_service.py",
   "app/services/file_storage.py",

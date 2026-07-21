@@ -12,6 +12,7 @@
 .coverage
 coverage.xml
 htmlcov/
+foodbot-sbom.cdx.json
 
 # Runtime data, user uploads, backups, and logs.
 data/
