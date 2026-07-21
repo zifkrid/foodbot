@@ -1,7 +1,20 @@
 import atexit
 import os
 import time
+import weakref
 from pathlib import Path
+
+
+_ACTIVE_LOCKS: weakref.WeakSet["ProcessLock"] = weakref.WeakSet()
+
+
+def _close_inherited_locks_after_fork() -> None:
+    for lock in list(_ACTIVE_LOCKS):
+        lock._close_inherited_after_fork()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_close_inherited_locks_after_fork)
 
 
 class ProcessLockError(RuntimeError):
@@ -28,19 +41,19 @@ class ProcessLock:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(str(self.path), os.O_CREAT | os.O_RDWR)
         try:
-            self._ensure_lock_byte(fd)
-            if not self._try_lock(fd):
-                details = self._read_details()
-                message = f"Бот уже запущен. Lock-файл: {self.path}."
-                if details:
-                    message = f"{message} {details}"
-                raise ProcessLockError(message)
+            try:
+                acquired = self._try_lock(fd)
+            except OSError as exc:
+                raise self._contention_error() from exc
+            if not acquired:
+                raise self._contention_error()
             self._write_owner_details(fd)
         except BaseException:
             os.close(fd)
             raise
 
         self._fd = fd
+        _ACTIVE_LOCKS.add(self)
         atexit.register(self.release)
 
     def release(self) -> None:
@@ -49,15 +62,22 @@ class ProcessLock:
             return
 
         self._fd = None
+        _ACTIVE_LOCKS.discard(self)
+        atexit.unregister(self.release)
         try:
             self._unlock(fd)
         finally:
             os.close(fd)
 
-    @staticmethod
-    def _ensure_lock_byte(fd: int) -> None:
-        if os.fstat(fd).st_size == 0:
-            os.write(fd, b"\0")
+    def _close_inherited_after_fork(self) -> None:
+        fd = self._fd
+        if fd is None:
+            return
+
+        self._fd = None
+        _ACTIVE_LOCKS.discard(self)
+        atexit.unregister(self.release)
+        os.close(fd)
 
     @staticmethod
     def _try_lock(fd: int) -> bool:
@@ -107,3 +127,10 @@ class ProcessLock:
             return self.path.read_text(encoding="utf-8", errors="ignore").strip()
         except OSError:
             return ""
+
+    def _contention_error(self) -> ProcessLockError:
+        details = self._read_details()
+        message = f"Бот уже запущен. Lock-файл: {self.path}."
+        if details:
+            message = f"{message} {details}"
+        return ProcessLockError(message)
