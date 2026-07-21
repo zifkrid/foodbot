@@ -48,6 +48,8 @@ set -euo pipefail
 docker compose ps
 docker compose exec -T bot python -m app.healthcheck
 docker compose logs --tail=200 bot
+CURRENT_HEAD="$(docker compose exec -T bot python -c \
+  "from alembic.config import Config; from alembic.script import ScriptDirectory; print(ScriptDirectory.from_config(Config('alembic.ini')).get_current_head())")"
 BACKUP_DB="backups/recipes_before_update_$(date +%Y-%m-%d_%H-%M-%S).db"
 docker compose exec -T bot python -m app.services.backup_service \
   data/recipes.db "$BACKUP_DB"
@@ -69,8 +71,6 @@ service UID/GID `10001:10001`, читает каталоги с mode `750`, пр
 
 ```bash
 set -euo pipefail
-CURRENT_HEAD="$(docker compose exec -T bot python -c \
-  "from alembic.config import Config; from alembic.script import ScriptDirectory; print(ScriptDirectory.from_config(Config('alembic.ini')).get_current_head())")"
 SENTINEL_TITLE='REPLACE_WITH_EXISTING_FAMILY_SENTINEL'
 docker compose run --rm --no-deps bot python -m scripts.restore_drill \
   --backup "$BACKUP_DB" \

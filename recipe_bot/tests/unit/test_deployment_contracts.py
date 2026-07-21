@@ -172,3 +172,31 @@ def test_mode_750_storage_operations_run_in_the_current_image_helper() -> None:
     assert "same filesystem" in update
     assert "UID/GID `10001:10001`" in update
     assert "scripts.rollback_storage" in staging
+
+
+def test_update_captures_revision_before_stopping_current_container() -> None:
+    update = (PROJECT_ROOT / "docs/vps-update.md").read_text(encoding="utf-8")
+    backup_section = update.split("## 3. Состояние и backup перед update", 1)[1].split(
+        "## 4.", 1
+    )[0]
+
+    health = "docker compose exec -T bot python -m app.healthcheck"
+    revision = 'CURRENT_HEAD="$(docker compose exec -T bot python -c'
+    database_backup = (
+        "docker compose exec -T bot python -m app.services.backup_service"
+    )
+    stop = "docker compose down"
+    uploads_archive = "python -m scripts.rollback_storage archive-uploads"
+    restore_drill = "python -m scripts.restore_drill"
+
+    ordered_steps = (
+        health,
+        revision,
+        database_backup,
+        stop,
+        uploads_archive,
+        restore_drill,
+    )
+    positions = [backup_section.index(step) for step in ordered_steps]
+    assert positions == sorted(positions)
+    assert "docker compose exec -T bot" not in backup_section[positions[3] :]
