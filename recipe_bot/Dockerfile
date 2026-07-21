@@ -7,11 +7,18 @@ WORKDIR /app
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-rus poppler-utils \
+    && groupadd --gid 10001 foodbot \
+    && useradd --no-create-home --shell /usr/sbin/nologin --uid 10001 --gid 10001 foodbot \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements-runtime.lock .
 RUN pip install --no-cache-dir --require-hashes -r requirements-runtime.lock
 
-COPY . .
+RUN mkdir -p /app/data /app/uploads /app/backups \
+    && chown -R 10001:10001 /app/data /app/uploads /app/backups
+
+COPY --chown=10001:10001 . .
+
+USER 10001:10001
 
 CMD ["python", "-m", "app.main"]

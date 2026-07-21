@@ -1,436 +1,198 @@
-# Обновление FoodBot на VPS
+# Обновление и rollback FoodBot на VPS
 
-Документ описывает порядок обновления бота на VPS после изменения кода, добавления нового функционала, зависимостей или переменных окружения.
+Runbook предполагает hardening и ownership из
+[`vps-deployment.md`](vps-deployment.md). Все релизы сначала проходят
+[`staging-gate.md`](staging-gate.md). Команды используют immutable image digests;
+rollback через переключение Git checkout не является production-процедурой.
 
-Основной production-вариант для проекта - Docker Compose. Нативный systemd-запуск описан отдельно в конце.
+## 1. Обязательные входные данные
 
-## 1. Общий принцип
-
-Обновление должно проходить в таком порядке:
-
-1. Проверить текущее состояние бота.
-2. Сделать backup базы и загруженных файлов.
-3. Получить новый код.
-4. Проверить изменения в `.env.example`, `requirements.txt`, `Dockerfile`, `docker-compose.yml`.
-5. Обновить `.env`, если появились новые переменные.
-6. Пересобрать и перезапустить контейнер.
-7. Проверить логи и ключевые сценарии в Telegram.
-8. При проблемах выполнить rollback.
-
-Важно: с одним `BOT_TOKEN` должен работать только один экземпляр бота. Перед проверкой новой версии не запускайте одновременно локальный бот и VPS-бот с тем же токеном.
-
-## 2. Перед обновлением
-
-Перейдите в директорию проекта на VPS:
-
-```bash
-cd /opt/foodbot/recipe_bot
-```
-
-Проверьте текущий контейнер:
-
-```bash
-docker compose ps
-docker compose logs --tail=100
-```
-
-Проверьте текущую версию кода:
-
-```bash
-git status
-git log --oneline -5
-```
-
-Если `git status` показывает локальные изменения на VPS, не обновляйтесь вслепую. Сначала выясните, что это за изменения:
-
-```bash
-git diff
-```
-
-На production-сервере обычно не должно быть ручных правок кода. Исключение - `.env`, локальные данные, логи и backup-файлы.
-
-## 3. Backup перед обновлением
-
-Создайте директорию backup, если ее нет:
-
-```bash
-mkdir -p backups
-```
-
-Сделайте backup SQLite-базы:
+Оператор заранее фиксирует оба digest и verified pre-update backup:
 
 ```bash
 set -euo pipefail
-backup="backups/recipes_before_update_$(date +%Y-%m-%d_%H-%M).db"
-sqlite3 data/recipes.db ".backup '$backup'"
-test "$(sqlite3 -readonly "$backup" "PRAGMA integrity_check;")" = "ok"
-test -z "$(sqlite3 -readonly "$backup" "PRAGMA foreign_key_check;")"
+cd /opt/foodbot/source/recipe_bot
+CURRENT_IMAGE='registry.example/foodbot@sha256:REPLACE_CURRENT_64_HEX'
+PREVIOUS_IMAGE='registry.example/foodbot@sha256:REPLACE_PREVIOUS_64_HEX'
+for image in "$CURRENT_IMAGE" "$PREVIOUS_IMAGE"; do
+  printf '%s\n' "$image" | grep -Eq '^.+@sha256:[0-9a-f]{64}$'
+done
+test "$CURRENT_IMAGE" != "$PREVIOUS_IMAGE"
+export FOODBOT_IMAGE="$CURRENT_IMAGE"
 ```
 
-Это bootstrap-процедура для обновления со старой версии, в образе которой еще может не быть `backup_service`. Обе read-only проверки обязаны завершиться с кодом `0`. Если `sqlite3` не установлен, сначала выполните `sudo apt update && sudo apt install -y sqlite3`. Не используйте `cp` для копирования работающей SQLite-базы.
+Также нужны:
 
-Сделайте backup загруженных файлов:
+- `BACKUP_DB` — verified backup, созданный перед миграцией;
+- `SENTINEL_TITLE` — существующий title семейной записи из staging evidence;
+- отдельные allowed/denied staging Telegram identities;
+- подтверждение, что для token работает one active poller.
 
-```bash
-tar -czf "backups/uploads_before_update_$(date +%Y-%m-%d_%H-%M).tar.gz" uploads
-```
+## 2. Repository preflight без секретов
 
-Сохраните текущий `.env`:
-
-```bash
-cp .env "backups/env_before_update_$(date +%Y-%m-%d_%H-%M)"
-```
-
-Для важных обновлений дополнительно скопируйте backup с VPS на локальную машину или во внешнее хранилище.
-
-## 4. Получение новой версии
-
-Если приложение развернуто из Git:
-
-```bash
-git fetch --all
-git pull
-```
-
-Посмотрите, что изменилось в последнем обновлении:
-
-```bash
-git log --oneline -5
-git diff HEAD@{1}..HEAD --name-only
-```
-
-Особенно важны файлы:
-
-```text
-.env.example
-requirements.txt
-Dockerfile
-docker-compose.yml
-app/db/
-app/config.py
-```
-
-Если изменился `Dockerfile` или `requirements.txt`, контейнер обязательно нужно пересобрать.
-
-## 5. Обновление `.env`
-
-Сравните пример окружения с текущим `.env`:
-
-```bash
-diff -u .env.example .env
-```
-
-`diff` покажет также отличия в секретах, поэтому не отправляйте его вывод в публичные чаты и issue.
-
-Если в `.env.example` появились новые переменные, добавьте их в `.env` вручную:
-
-```bash
-nano .env
-```
-
-Текущие основные переменные проекта:
-
-```env
-BOT_TOKEN=telegram_bot_token
-DATABASE_URL=sqlite+aiosqlite:///./data/recipes.db
-UPLOAD_DIR=./uploads
-MAX_UPLOAD_SIZE_MB=20
-ALLOWED_TELEGRAM_USER_IDS=telegram_id_1,telegram_id_2
-OWNER_TELEGRAM_USER_ID=telegram_id_1
-DEFAULT_FAMILY_TITLE=Семейные рецепты
-USE_LLM_PARSER=false
-OPENAI_API_KEY=
-OPENAI_MODEL=gpt-5.4-mini
-OPENAI_BASE_URL=
-```
-
-После редактирования проверьте права:
-
-```bash
-chmod 600 .env
-```
-
-## 6. Обновление через Docker Compose
-
-После verified backup из раздела 3 стандартная последовательность обновления:
+До доставки образа:
 
 ```bash
 set -euo pipefail
-docker compose build
-docker compose run --rm bot python -m alembic upgrade head
-docker compose up -d
+python -m scripts.offline_smoke
+python -m scripts.restore_drill --self-test
 ```
 
-Для unversioned-базы сначала обязателен операторский stamp gate из раздела 9.
+Сохраните stdout как local evidence. Это не доказывает Docker, image scan или
+live Telegram behavior.
 
-Эта команда:
-
-- пересоберет образ, если изменился код или зависимости;
-- пересоздаст контейнер;
-- сохранит данные в `data`, `uploads`, `backups`, потому что они смонтированы как volumes из локальных директорий;
-- применит `restart: unless-stopped`.
-
-Проверьте статус:
+## 3. Состояние и backup перед update
 
 ```bash
+set -euo pipefail
 docker compose ps
+docker compose exec -T bot python -m app.healthcheck
+docker compose logs --tail=200 bot
+BACKUP_DB="backups/recipes_before_update_$(date +%Y-%m-%d_%H-%M-%S).db"
+docker compose exec -T bot python -m app.services.backup_service \
+  data/recipes.db "$BACKUP_DB"
+tar -czf "backups/uploads_before_update_$(date +%Y-%m-%d_%H-%M-%S).tar.gz" uploads
 ```
 
-Проверьте логи:
+Нельзя делать plain file copy работающей SQLite DB. `backup_service` использует
+SQLite Online Backup API и проверяет integrity/FK до публикации файла.
+
+Сделайте disposable restore drill backup текущим образом:
 
 ```bash
-docker compose logs --tail=200
+set -euo pipefail
+CURRENT_HEAD="$(docker compose exec -T bot python -c \
+  "from alembic.config import Config; from alembic.script import ScriptDirectory; print(ScriptDirectory.from_config(Config('alembic.ini')).get_current_head())")"
+SENTINEL_TITLE='REPLACE_WITH_EXISTING_FAMILY_SENTINEL'
+docker compose run --rm --no-deps bot python -m scripts.restore_drill \
+  --backup "$BACKUP_DB" \
+  --expected-revision "$CURRENT_HEAD" \
+  --sentinel-title "$SENTINEL_TITLE"
 ```
 
-Если нужно смотреть логи в реальном времени:
+Не продолжайте, если любой check красный.
+
+## 4. Update на pinned current image
 
 ```bash
-docker compose logs -f
+set -euo pipefail
+export FOODBOT_IMAGE="$CURRENT_IMAGE"
+docker compose pull bot
+docker image inspect "$CURRENT_IMAGE" --format '{{.Id}}'
+trivy image --exit-code 1 --severity HIGH,CRITICAL "$CURRENT_IMAGE"
+docker compose down
+docker compose run --rm --no-deps bot python -m alembic upgrade head
+docker compose run --rm --no-deps bot python -m alembic current
+docker compose run --rm --no-deps bot python -m alembic check
+docker compose up -d --no-build bot
 ```
 
-## 7. Проверка после обновления
-
-В Telegram проверьте:
-
-- `/start`;
-- доступ владельца и разрешенных пользователей;
-- список рецептов;
-- открытие карточки рецепта;
-- загрузку изображения;
-- загрузку PDF, если обновление затрагивало OCR;
-- редактирование рецепта, если обновление затрагивало editing flow;
-- план меню и список покупок, если обновление затрагивало планирование;
-- LLM-парсер, если включен `USE_LLM_PARSER=true`.
-
-На сервере проверьте:
+Readiness и диагностика:
 
 ```bash
+set -euo pipefail
+for attempt in $(seq 1 12); do
+  if docker compose exec -T bot python -m app.healthcheck; then
+    break
+  fi
+  test "$attempt" -lt 12
+  sleep 5
+done
 docker compose ps
-docker compose logs --tail=200
-ls -la data uploads backups
+docker compose logs --tail=200 bot
 ```
 
-В логах не должно быть:
+Затем повторите live smoke matrix из [`staging-gate.md`](staging-gate.md).
 
-- `TelegramConflictError`;
-- ошибок чтения `.env`;
-- ошибок доступа к `data/recipes.db`;
-- ошибок Tesseract/Poppler;
-- бесконечного restart loop.
+## 5. Read-only database compatibility preflight для rollback
 
-## 8. Если добавлены новые зависимости
-
-Если изменился `requirements.txt`, достаточно пересобрать Docker-образ:
-
-```bash
-docker compose build --no-cache
-docker compose up -d
-```
-
-`--no-cache` полезен, если есть подозрение, что Docker использует старый слой с Python-зависимостями.
-
-Если изменился `Dockerfile`, также используйте:
-
-```bash
-docker compose build --no-cache
-docker compose up -d
-```
-
-## 9. Если изменена структура базы данных
-
-Приложение не использует `Base.metadata.create_all` как production-upgrade. Перед polling оно только проверяет Alembic revision и отказывается запускаться на unversioned или устаревшей базе.
-
-Если релиз содержит Alembic-миграции, порядок должен быть таким:
+Сначала остановите current poller. Предыдущий image должен прочитать текущую DB и
+сам подтвердить exact Alembic head; команда не мигрирует базу:
 
 ```bash
 set -euo pipefail
 docker compose down
-docker compose build
-docker compose run --rm bot python -m app.services.backup_service \
-  data/recipes.db "backups/recipes_before_migration_$(date +%Y-%m-%d_%H-%M).db"
-docker compose run --rm bot python -m alembic upgrade head
-docker compose up -d
+FOODBOT_IMAGE="$PREVIOUS_IMAGE" docker compose pull bot
+FOODBOT_IMAGE="$PREVIOUS_IMAGE" docker compose run --rm --no-deps bot \
+  python -c "from app.config import settings; from app.db.database import assert_database_revision; assert_database_revision(settings.database_url); print('rollback_database_compatible')"
 ```
 
-Для существующей unversioned-базы stamp разрешен только через операторский gate:
+Если команда успешна, rollback без database restore допустим:
 
 ```bash
 set -euo pipefail
-docker compose down
-docker compose build
-docker compose run --rm bot python -m app.services.backup_service \
-  data/recipes.db "backups/recipes_before_baseline_$(date +%Y-%m-%d_%H-%M).db"
-docker compose run --rm bot python -c \
-  "from app.config import settings; from app.db.database import assert_schema_matches_models; assert_schema_matches_models(settings.database_url)"
-docker compose run --rm bot python -m alembic stamp 0001_initial
-docker compose run --rm bot python -m alembic upgrade head
-docker compose run --rm bot python -m alembic current
-docker compose run --rm bot python -m alembic check
-docker compose up -d
-```
-
-Не выполняйте `stamp`, если verified backup или точное сравнение схемы завершилось ошибкой. `stamp` не изменяет структуру и не исправляет несовместимую базу.
-
-После миграции:
-
-```bash
-docker compose logs --tail=200
-```
-
-Если миграций нет, но код меняет модель данных, сначала проверьте release notes или описание изменения. Для production-данных нельзя полагаться на ручное изменение SQLite без backup.
-
-## 10. Rollback к предыдущей версии
-
-Если после обновления бот не работает, сначала сохраните логи:
-
-```bash
-docker compose logs --tail=300 > backups/failed_update_logs_$(date +%Y-%m-%d_%H-%M).log
-```
-
-Посмотрите историю Git:
-
-```bash
-git log --oneline -10
-```
-
-Откатитесь на предыдущий commit:
-
-```bash
-git checkout PREVIOUS_COMMIT_HASH
-docker compose up -d --build
-```
-
-Проверьте:
-
-```bash
+export FOODBOT_IMAGE="$PREVIOUS_IMAGE"
+docker compose up -d --no-build bot
+docker compose exec -T bot python -m app.healthcheck
 docker compose ps
-docker compose logs --tail=200
 ```
 
-Если обновление успело изменить базу и старая версия с ней не работает, восстановите backup.
+Выполните live smoke. Запишите оба digest, вывод compatibility preflight,
+readiness и observed Telegram result. После evidence верните current image только
+через такую же остановку и preflight.
 
-Остановите контейнер:
+## 6. Rollback с восстановлением несовместимой DB
+
+Если previous image отклонил текущую revision, требуется verified backup,
+созданный на совместимой revision. Сначала проверьте backup disposable drill
+текущим образом, не касаясь live DB:
+
+```bash
+set -euo pipefail
+export FOODBOT_IMAGE="$CURRENT_IMAGE"
+PREVIOUS_HEAD="$(FOODBOT_IMAGE="$PREVIOUS_IMAGE" docker compose run --rm --no-deps bot \
+  python -c "from alembic.config import Config; from alembic.script import ScriptDirectory; print(ScriptDirectory.from_config(Config('alembic.ini')).get_current_head())")"
+docker compose run --rm --no-deps bot python -m scripts.restore_drill \
+  --backup "$BACKUP_DB" \
+  --expected-revision "$PREVIOUS_HEAD" \
+  --sentinel-title "$SENTINEL_TITLE"
+```
+
+После PASS создайте новый candidate через SQLite restore. Контейнер должен быть
+остановлен, WAL/SHM sidecars отсутствовать:
 
 ```bash
 set -euo pipefail
 docker compose down
+test ! -e data/recipes.db-wal
+test ! -e data/recipes.db-shm
+candidate="data/recipes.restore-$(date +%Y-%m-%d_%H-%M-%S).db"
+sqlite3 "$candidate" ".restore '$BACKUP_DB'"
+docker compose run --rm --no-deps bot python -m scripts.restore_drill \
+  --backup "$candidate" \
+  --expected-revision "$PREVIOUS_HEAD" \
+  --sentinel-title "$SENTINEL_TITLE"
+preserved="backups/recipes_before_restore_$(date +%Y-%m-%d_%H-%M-%S).db"
+mv data/recipes.db "$preserved"
+mv "$candidate" data/recipes.db
+sudo chown 10001:10001 data/recipes.db
+chmod 640 data/recipes.db
 ```
 
-Восстановите базу:
-
-```bash
-cp backups/recipes_before_update_BACKUP_NAME.db data/recipes.db
-```
-
-При необходимости восстановите uploads:
-
-```bash
-rm -rf uploads
-mkdir uploads
-tar -xzf backups/uploads_before_update_BACKUP_NAME.tar.gz
-```
-
-Запустите:
-
-```bash
-docker compose up -d
-docker compose logs --tail=200
-```
-
-Когда причина проблемы исправлена, вернитесь на рабочую ветку:
-
-```bash
-git checkout main
-```
-
-И обновляйтесь повторно только после проверки исправления.
-
-## 11. Обновление при ручной доставке файлов без Git
-
-Если код доставляется архивом:
-
-1. Остановите контейнер.
-2. Сделайте backup `data`, `uploads`, `.env`.
-3. Замените только файлы приложения.
-4. Не удаляйте `data`, `uploads`, `backups`, `.env`.
-5. Пересоберите контейнер.
-
-Команды:
+Теперь previous image обязан повторно пройти read-only compatibility preflight:
 
 ```bash
 set -euo pipefail
-docker compose down
-backup="backups/recipes_before_update_$(date +%Y-%m-%d_%H-%M).db"
-sqlite3 data/recipes.db ".backup '$backup'"
-test "$(sqlite3 -readonly "$backup" "PRAGMA integrity_check;")" = "ok"
-test -z "$(sqlite3 -readonly "$backup" "PRAGMA foreign_key_check;")"
-cp .env "backups/env_before_update_$(date +%Y-%m-%d_%H-%M)"
-docker compose build
-docker compose run --rm bot python -m alembic upgrade head
-docker compose up -d
-docker compose logs --tail=200
+FOODBOT_IMAGE="$PREVIOUS_IMAGE" docker compose run --rm --no-deps bot \
+  python -c "from app.config import settings; from app.db.database import assert_database_revision; assert_database_revision(settings.database_url); print('rollback_database_compatible')"
+export FOODBOT_IMAGE="$PREVIOUS_IMAGE"
+docker compose up -d --no-build bot
+docker compose exec -T bot python -m app.healthcheck
 ```
 
-## 12. Нативный systemd-запуск без Docker
+Если move или preflight не прошли, не запускайте poller. Верните сохраненный DB
+только после анализа sidecars и повторного disposable drill.
 
-Если бот запущен через systemd и `.venv`:
+## 7. Обязательная rollback evidence
 
-```bash
-set -euo pipefail
-cd /opt/foodbot/recipe_bot
-sudo systemctl stop foodbot
-backup="backups/recipes_before_update_$(date +%Y-%m-%d_%H-%M).db"
-sqlite3 data/recipes.db ".backup '$backup'"
-test "$(sqlite3 -readonly "$backup" "PRAGMA integrity_check;")" = "ok"
-test -z "$(sqlite3 -readonly "$backup" "PRAGMA foreign_key_check;")"
-git pull
-source .venv/bin/activate
-pip install -r requirements.txt
-python -m alembic upgrade head
-sudo systemctl start foodbot
-sudo systemctl status foodbot --no-pager
-journalctl -u foodbot -n 200 --no-pager
-```
+Rollback считается выполненным только если на disposable staging фактически были:
 
-Если изменились системные OCR/PDF-зависимости, установите их отдельно:
+1. pinned `CURRENT_IMAGE` и `PREVIOUS_IMAGE` digests;
+2. остановка current poller;
+3. read-only `assert_database_revision` previous image;
+4. запуск previous image и green `python -m app.healthcheck`;
+5. live `/start` и один write/read сценарий;
+6. возврат current image после compatibility preflight.
 
-```bash
-sudo apt update
-sudo apt install -y tesseract-ocr tesseract-ocr-rus poppler-utils
-```
-
-## 13. Минимальный быстрый сценарий
-
-Для небольшого обновления без миграций:
-
-```bash
-set -euo pipefail
-cd /opt/foodbot/recipe_bot
-docker compose ps
-backup="backups/recipes_before_update_$(date +%Y-%m-%d_%H-%M).db"
-sqlite3 data/recipes.db ".backup '$backup'"
-test "$(sqlite3 -readonly "$backup" "PRAGMA integrity_check;")" = "ok"
-test -z "$(sqlite3 -readonly "$backup" "PRAGMA foreign_key_check;")"
-git pull
-diff -u .env.example .env
-docker compose build
-docker compose run --rm bot python -m alembic upgrade head
-docker compose up -d
-docker compose logs --tail=200
-```
-
-После этого проверьте `/start` и один основной пользовательский сценарий в Telegram.
-
-## 14. Чеклист релиза
-
-- Backup базы создан.
-- Backup `uploads` создан для крупных релизов.
-- `.env.example` сравнен с `.env`.
-- Новые переменные окружения добавлены.
-- Контейнер пересобран.
-- Контейнер не перезапускается циклически.
-- В логах нет ошибок.
-- Бот отвечает на `/start`.
-- Новый функционал проверен вручную.
-- Старые ключевые сценарии не сломаны.
-- Есть понятный commit/hash для rollback.
+Image scan, restore и rollback нельзя отмечать PASS по одному лишь наличию команд
+в этом документе.

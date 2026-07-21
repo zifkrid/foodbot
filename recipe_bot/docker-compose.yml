@@ -1,10 +1,30 @@
 services:
   bot:
     build: .
+    image: "${FOODBOT_IMAGE:-foodbot:local}"
+    user: "10001:10001"
     env_file:
       - .env
     volumes:
       - ./data:/app/data
       - ./uploads:/app/uploads
       - ./backups:/app/backups
+    read_only: true
+    tmpfs:
+      - /tmp:size=67108864,mode=1777,noexec,nosuid,nodev
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 128
+    mem_limit: 768m
+    cpus: "1.0"
+    init: true
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
     restart: unless-stopped

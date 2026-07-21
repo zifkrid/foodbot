@@ -31,6 +31,13 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = Field(30.0, alias="LLM_TIMEOUT_SECONDS", gt=0)
     llm_max_input_chars: int = Field(50_000, alias="LLM_MAX_INPUT_CHARS", gt=0)
     llm_max_attempts: int = Field(2, alias="LLM_MAX_ATTEMPTS", gt=0)
+    heartbeat_path: Path = Field(Path("./data/heartbeat.json"), alias="HEARTBEAT_PATH")
+    heartbeat_interval_seconds: float = Field(
+        15.0, alias="HEARTBEAT_INTERVAL_SECONDS", gt=0
+    )
+    heartbeat_max_age_seconds: float = Field(
+        60.0, alias="HEARTBEAT_MAX_AGE_SECONDS", gt=0
+    )
 
     model_config = SettingsConfigDict(
         env_file=os.environ.get("FOODBOT_ENV_FILE", ".env"),

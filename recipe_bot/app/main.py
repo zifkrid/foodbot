@@ -6,6 +6,7 @@ import time
 from app.bot.handlers import delete, edit, planning, recipes, start, upload
 from app.config import settings
 from app.db.database import init_db, session_maker
+from app.healthcheck import supervise_with_heartbeat
 from app.observability import OperationalMiddleware, PublicError, report_failure
 from app.services.auth_service import AuthMiddleware
 from app.utils.process_lock import ProcessLock, ProcessLockError
@@ -32,7 +33,11 @@ async def main() -> None:
     bot = Bot(token=settings.bot_token)
     dp = build_dispatcher()
 
-    await dp.start_polling(bot)
+    await supervise_with_heartbeat(
+        dp.start_polling(bot),
+        settings.heartbeat_path,
+        settings.heartbeat_interval_seconds,
+    )
 
 
 def run(lock_path: Path = Path("data/bot.lock")) -> None:

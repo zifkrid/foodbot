@@ -50,6 +50,8 @@ def test_quality_gate_declares_reproducible_tools_and_checks() -> None:
         "secret",
     ):
         assert required_check in workflow.lower()
+    assert "python -m compileall -q app tests scripts" in workflow
+    assert "python -m ruff check app tests scripts" in workflow
 
 
 def test_windows_gate_checks_native_failures_and_cleans_up() -> None:
