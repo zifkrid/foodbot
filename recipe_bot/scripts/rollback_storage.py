@@ -204,6 +204,7 @@ def main() -> int:
     replace_parser.add_argument("--expected-revision", required=True)
     replace_parser.add_argument("--sentinel-title", required=True)
     args = parser.parse_args()
+    result: UploadArchiveResult | DatabaseReplacementResult
     try:
         if args.operation == "archive-uploads":
             result = create_upload_archive(args.uploads, args.destination)
