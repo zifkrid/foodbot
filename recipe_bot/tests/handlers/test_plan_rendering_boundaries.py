@@ -1,4 +1,5 @@
 import ast
+import asyncio
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,7 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.bot import keyboards
-from app.bot.handlers import planning, recipes
+from app.bot.handlers import edit, planning, recipes
 from app.services.plan_state_service import plan_state_service
 
 
@@ -164,6 +165,99 @@ async def test_toggle_validates_recipe_before_atomic_state_mutation(
 
     assert observed_during_lookup == [frozenset()]
     assert plan_state_service.selection(user_id) == frozenset({17})
+
+
+@pytest.mark.asyncio
+async def test_plan_finish_does_not_clear_selection_recreated_while_suspended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_id = 1001
+    plan_state_service.clear(user_id)
+    plan_state_service.add(user_id, 17)
+    lookup_started = asyncio.Event()
+    release_lookup = asyncio.Event()
+
+    class Service:
+        def __init__(self, _session: object) -> None:
+            pass
+
+        async def recipes_by_ids(self, _family_id: int, _recipe_ids: set[int]) -> list[object]:
+            lookup_started.set()
+            await release_lookup.wait()
+            return [object()]
+
+    class Shopping:
+        def build(self, _recipes: list[object]) -> object:
+            return SimpleNamespace(to_text=lambda: "Список закупок:\n- тест")
+
+    message = TelegramMessage()
+    call = SimpleNamespace(
+        from_user=SimpleNamespace(id=user_id),
+        message=message,
+        answer=AsyncMock(),
+    )
+    monkeypatch.setattr(planning, "session_maker", lambda: SessionContext())
+    monkeypatch.setattr(planning, "RecipeService", Service)
+    monkeypatch.setattr(planning, "ShoppingListService", Shopping)
+
+    finishing = asyncio.create_task(planning.plan_finish(call, family_id=9))
+    await lookup_started.wait()
+    plan_state_service.clear(user_id)
+    plan_state_service.add(user_id, 99)
+    release_lookup.set()
+    await finishing
+
+    assert plan_state_service.selection(user_id) == frozenset({99})
+    plan_state_service.clear(user_id)
+
+
+@pytest.mark.asyncio
+async def test_plan_buttons_uses_batched_category_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
+    categories: list[object] = [SimpleNamespace(id=5, title="Завтраки")]
+
+    class Service:
+        def __init__(self, _session: object) -> None:
+            pass
+
+        async def plan_categories(self, _family_id: int) -> tuple[list[object], list[str]]:
+            return categories, ["Завтраки: пока нет рецептов"]
+
+    message = TelegramMessage()
+    call = SimpleNamespace(
+        from_user=SimpleNamespace(id=1111),
+        message=message,
+    )
+    monkeypatch.setattr(planning, "session_maker", lambda: SessionContext())
+    monkeypatch.setattr(planning, "RecipeService", Service)
+    monkeypatch.setattr(planning, "selected_plan_summary", AsyncMock(return_value="Выбрано: пока ничего"))
+
+    await planning.plan_buttons_mode(call, family_id=9)
+
+    assert message.edits[0][0] == (
+        "Выберите категорию, затем отметьте рецепты.\n"
+        "Выбрано: пока ничего\n\n"
+        "Пустые категории:\n- Завтраки: пока нет рецептов"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["edit", "rename"])
+async def test_invalid_category_preserves_exact_edit_output(
+    operation: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    message = TelegramMessage()
+    state = SimpleNamespace(clear=AsyncMock())
+    monkeypatch.setattr(edit, "session_maker", lambda: SessionContext())
+
+    if operation == "edit":
+        await edit._open_recipe_for_edit(message, state, 9, "перекус", 1)  # type: ignore[arg-type]
+    else:
+        await edit._rename_recipe(message, state, 9, "перекус", 1, "Новое")  # type: ignore[arg-type]
+
+    assert message.answers == [
+        ("Категория должна быть: завтрак, обед или ужин.", None)
+    ]
 
 
 def test_handlers_use_service_boundaries_without_repository_or_mutable_state_reachthrough() -> None:

@@ -5,6 +5,7 @@ from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.db.models import Base, Category, Family, Ingredient, Recipe, Step, User
+from app.db.repositories import DEFAULT_CATEGORIES
 from app.services.recipe_service import RecipeService
 
 
@@ -127,3 +128,55 @@ async def test_recipe_id_batch_statement_count_does_not_grow_per_selection(tmp_p
             assert six == one == 4
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_plan_category_query_count_does_not_grow_with_category_count(tmp_path: Path) -> None:
+    async def measure(extra_categories: int) -> tuple[int, int]:
+        engine = create_async_engine(
+            f"sqlite+aiosqlite:///{(tmp_path / f'categories-{extra_categories}.db').as_posix()}"
+        )
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        statements = 0
+
+        def increment(*args: object) -> None:
+            nonlocal statements
+            statements += 1
+
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+            async with sessions() as session:
+                family = Family(title=f"Category family {extra_categories}")
+                categories = [
+                    Category(slug=slug, title=title, hashtag=hashtag)
+                    for slug, title, hashtag in DEFAULT_CATEGORIES
+                ]
+                categories.extend(
+                    Category(
+                        slug=f"custom-{index}",
+                        title=f"Custom {index}",
+                        hashtag=f"#custom-{index}",
+                    )
+                    for index in range(extra_categories)
+                )
+                session.add_all([family, *categories])
+                await session.commit()
+
+                event.listen(engine.sync_engine, "before_cursor_execute", increment)
+                try:
+                    loaded, warnings = await RecipeService(session).plan_categories(family.id)
+                finally:
+                    event.remove(engine.sync_engine, "before_cursor_execute", increment)
+
+                assert len(loaded) == len(categories)
+                assert len(warnings) == len(categories)
+                return statements, len(loaded)
+        finally:
+            await engine.dispose()
+
+    few_statements, few_categories = await measure(1)
+    many_statements, many_categories = await measure(8)
+
+    assert many_categories > few_categories
+    assert few_statements == many_statements == 3

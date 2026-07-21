@@ -73,13 +73,7 @@ async def cancel_text_plan(call: CallbackQuery, state: FSMContext) -> None:
 async def plan_buttons_mode(call: CallbackQuery, family_id: int) -> None:
     plan_state_service.selection(call.from_user.id)
     async with session_maker() as session:
-        service = RecipeService(session)
-        categories = await service.list_categories()
-        warnings = []
-        for category in categories:
-            recipes = await service.list_recipes(family_id, category.id)
-            if not recipes:
-                warnings.append(f"{category.title}: пока нет рецептов")
+        categories, warnings = await RecipeService(session).plan_categories(family_id)
 
     text = "Выберите категорию, затем отметьте рецепты."
     text += "\n" + await selected_plan_summary(family_id, call.from_user.id)

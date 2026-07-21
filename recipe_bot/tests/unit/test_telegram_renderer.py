@@ -1,4 +1,7 @@
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
 
 def _recipe(*, ingredient: str = "Мука 100 г", step: str = "Смешать") -> SimpleNamespace:
     return SimpleNamespace(
@@ -59,3 +62,37 @@ def test_recipe_pages_hard_split_a_single_oversized_ingredient() -> None:
     assert "".join(page.content for page in pages) == TelegramRenderer().render_recipe_card(
         _recipe(ingredient="я" * 9000)
     )
+
+
+@pytest.mark.parametrize(
+    "separator_offset,separator",
+    [(0, "\n"), (-1, "\n\n")],
+)
+def test_separator_at_content_boundary_never_exceeds_telegram_limit(
+    separator_offset: int,
+    separator: str,
+) -> None:
+    from app.services.telegram_renderer import TelegramRenderer
+
+    capacity = 4096 - len("Страница 2/2\n\n")
+    source = "A" * (capacity + separator_offset) + separator + "B" * 100
+
+    pages = TelegramRenderer().paginate(source)
+
+    assert all(len(page.text) <= 4096 for page in pages)
+    assert "".join(page.content for page in pages) == source
+
+
+@pytest.mark.asyncio
+async def test_empty_text_produces_no_pages_and_no_delivery_call() -> None:
+    from app.services.telegram_renderer import TelegramRenderer, answer_pages, edit_pages
+
+    message = SimpleNamespace(edit_text=AsyncMock(), answer=AsyncMock())
+    pages = TelegramRenderer().paginate("")
+
+    await edit_pages(message, pages)
+    await answer_pages(message, pages)
+
+    assert pages == []
+    message.edit_text.assert_not_awaited()
+    message.answer.assert_not_awaited()

@@ -46,6 +46,8 @@ class TelegramRenderer:
         return self.paginate(text)
 
     def paginate(self, text: str) -> list[TelegramPage]:
+        if not text:
+            return []
         if len(text) <= TELEGRAM_TEXT_LIMIT:
             return [TelegramPage(text, text, 1, 1)]
 
@@ -78,16 +80,16 @@ class TelegramRenderer:
         start = 0
         while len(text) - start > limit:
             end = start + limit
-            split = text.rfind("\n\n", start, end + 1)
+            split = text.rfind("\n\n", start, end)
             delimiter_size = 2
             if split < start + (limit // 2):
-                split = text.rfind("\n", start, end + 1)
+                split = text.rfind("\n", start, end)
                 delimiter_size = 1
             if split < start + (limit // 2):
                 split = end
                 delimiter_size = 0
             cut = split + delimiter_size
-            if cut <= start:
+            if cut <= start or cut > end:
                 cut = end
             chunks.append(text[start:cut])
             start = cut

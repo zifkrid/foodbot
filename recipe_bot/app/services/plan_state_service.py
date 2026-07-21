@@ -7,6 +7,7 @@ import time
 class PlanSelectionSnapshot:
     user_id: int
     recipe_ids: frozenset[int]
+    generation: int
     version: int
 
 
@@ -14,6 +15,7 @@ class PlanSelectionSnapshot:
 class _SelectionEntry:
     recipe_ids: set[int]
     expires_at: float
+    generation: int
     version: int
 
 
@@ -29,6 +31,7 @@ class PlanStateService:
         self._ttl_seconds = ttl_seconds
         self._clock = clock
         self._entries: dict[int, _SelectionEntry] = {}
+        self._next_generation = 0
 
     def selection(self, user_id: int) -> frozenset[int]:
         entry = self._active_entry(user_id)
@@ -40,9 +43,14 @@ class PlanStateService:
     def snapshot(self, user_id: int) -> PlanSelectionSnapshot:
         entry = self._active_entry(user_id)
         if entry is None:
-            return PlanSelectionSnapshot(user_id, frozenset(), 0)
+            return PlanSelectionSnapshot(user_id, frozenset(), 0, 0)
         self._refresh(entry)
-        return PlanSelectionSnapshot(user_id, frozenset(entry.recipe_ids), entry.version)
+        return PlanSelectionSnapshot(
+            user_id,
+            frozenset(entry.recipe_ids),
+            entry.generation,
+            entry.version,
+        )
 
     def add(self, user_id: int, recipe_id: int) -> frozenset[int]:
         entry = self._entry_for_mutation(user_id)
@@ -79,7 +87,11 @@ class PlanStateService:
 
     def clear_snapshot(self, snapshot: PlanSelectionSnapshot) -> bool:
         entry = self._active_entry(snapshot.user_id)
-        if entry is None or entry.version != snapshot.version:
+        if (
+            entry is None
+            or entry.generation != snapshot.generation
+            or entry.version != snapshot.version
+        ):
             return False
         self._entries.pop(snapshot.user_id, None)
         return True
@@ -94,7 +106,13 @@ class PlanStateService:
     def _entry_for_mutation(self, user_id: int) -> _SelectionEntry:
         entry = self._active_entry(user_id)
         if entry is None:
-            entry = _SelectionEntry(set(), self._clock() + self._ttl_seconds, 1)
+            self._next_generation += 1
+            entry = _SelectionEntry(
+                set(),
+                self._clock() + self._ttl_seconds,
+                self._next_generation,
+                1,
+            )
             self._entries[user_id] = entry
         return entry
 

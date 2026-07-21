@@ -16,6 +16,9 @@ from app.services.ingredient_normalizer import IngredientNormalizer
 
 
 HASHTAGS = {"#завтрак", "#обед", "#ужин"}
+INVALID_CATEGORY_MESSAGE = "Категория должна быть: завтрак, обед или ужин."
+
+
 class FamilyMismatchError(ValueError):
     """The requested family does not own the supplied user."""
 
@@ -41,6 +44,19 @@ class RecipeService:
 
     async def list_recipes(self, family_id: int, category_id: int):
         return await self._recipes.list_by_category(family_id, category_id)
+
+    async def plan_categories(self, family_id: int) -> tuple[list[Category], list[str]]:
+        categories = await self._categories.list()
+        counts = await self._recipes.counts_by_categories(
+            family_id,
+            {category.id for category in categories},
+        )
+        warnings = [
+            f"{category.title}: пока нет рецептов"
+            for category in categories
+            if counts.get(category.id, 0) == 0
+        ]
+        return categories, warnings
 
     @stable_write
     async def create_recipe(
@@ -232,7 +248,7 @@ class RecipeService:
     ) -> Recipe | None:
         slug = category_slug(category_word)
         if slug is None:
-            raise ValueError("категория должна быть: завтрак, обед или ужин")
+            raise ValueError(INVALID_CATEGORY_MESSAGE)
         category = await self._categories.by_slug(slug)
         if category is None:
             return None
@@ -247,7 +263,7 @@ class RecipeService:
     ) -> Recipe | None:
         slug = category_slug(category_word)
         if slug is None:
-            raise ValueError("категория должна быть: завтрак, обед или ужин")
+            raise ValueError(INVALID_CATEGORY_MESSAGE)
         category = await self._categories.by_slug(slug)
         if category is None:
             return None
