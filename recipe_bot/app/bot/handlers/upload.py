@@ -14,7 +14,13 @@ from app.bot.states import UploadStates
 from app.config import settings
 from app.db.database import session_maker
 from app.services.draft_service import DraftService, DraftUnavailableError
-from app.services.file_storage import FileStorage, UnsupportedFileTypeError
+from app.services.file_cleanup_service import FileCleanupService
+from app.services.file_storage import (
+    FileStorage,
+    InvalidUploadHandleError,
+    UnsupportedFileTypeError,
+    UploadHandle,
+)
 from app.services.llm_recipe_parser import LLMRecipeParser
 from app.services.ocr_executor import OCRExecutor, OCRTimeout, OCRUnavailable
 from app.services.recipe_parser import RecipeParser
@@ -89,6 +95,9 @@ async def _process_upload_messages(
     db_user_id: int,
 ) -> None:
     message = messages[0]
+    file_handles: list[UploadHandle] = []
+    draft_persisted = False
+    storage: FileStorage | None = None
     try:
         async with session_maker() as session:
             service = RecipeService(session)
@@ -103,21 +112,20 @@ async def _process_upload_messages(
             status = await message.answer("Сохраняю файл...")
             operation_deadline = time.monotonic() + settings.ocr_timeout_seconds
             storage = FileStorage(settings.upload_dir, settings.max_upload_size_bytes)
-            file_paths = []
             for upload_message in messages:
-                file_path = await storage.save_from_message(upload_message)
+                handle = await _save_quarantined(storage, upload_message)
+                file_handles.append(handle)
                 await _validate_saved_upload(
                     storage,
                     upload_message,
-                    file_path,
+                    handle.quarantine_path,
                     operation_deadline,
                 )
-                file_paths.append(file_path)
             await status.edit_text("Распознаю рецепт...")
             loop = asyncio.get_running_loop()
             remaining = max(0.0, operation_deadline - time.monotonic())
             ocr_text = await OCR_EXECUTOR.extract(
-                file_paths,
+                [handle.quarantine_path for handle in file_handles],
                 deadline=loop.time() + remaining,
             )
             parser_warning = None
@@ -136,7 +144,12 @@ async def _process_upload_messages(
             payload = {
                 "category_id": category.id,
                 "parsed_recipe": service.parsed_recipe_to_data(parsed),
-                "source_file_path": _format_source_file_paths(file_paths),
+                "source_file_path": _format_source_file_paths(
+                    [handle.final_path for handle in file_handles]
+                ),
+                "source_handles": [
+                    handle.to_data() for handle in file_handles if handle.source_id
+                ],
                 "ocr_text": ocr_text,
                 "parser_warning": parser_warning,
             }
@@ -145,6 +158,7 @@ async def _process_upload_messages(
                 user_id=db_user_id,
                 payload=payload,
             )
+            draft_persisted = True
             await _disable_stored_draft_keyboard(message, state)
             await state.set_state(UploadStates.reviewing_draft)
             await state.update_data(
@@ -177,8 +191,45 @@ async def _process_upload_messages(
             "Не удалось распознать файл. Проверьте его и попробуйте снова.",
             reply_markup=main_menu_keyboard(),
         )
+    except OSError:
+        await message.answer(
+            "Не удалось надёжно сохранить файл. Попробуйте позже.",
+            reply_markup=main_menu_keyboard(),
+        )
     except ValueError as exc:
         await message.answer(f"Не удалось сохранить рецепт: {exc}", reply_markup=main_menu_keyboard())
+    finally:
+        if not draft_persisted:
+            await _schedule_incomplete_uploads(storage, file_handles)
+
+
+async def _save_quarantined(storage: FileStorage, message: Message) -> UploadHandle:
+    save = getattr(storage, "save_quarantined", None)
+    if save is not None:
+        return await save(message)
+    # Compatibility for narrow test doubles predating lifecycle handles.
+    path = await storage.save_from_message(message)
+    return UploadHandle("", str(getattr(path, "suffix", "")), path, path)
+
+
+async def _schedule_incomplete_uploads(
+    storage: FileStorage | None,
+    handles: list[UploadHandle],
+) -> None:
+    managed = [handle for handle in handles if handle.source_id]
+    if storage is None or not managed:
+        return
+    try:
+        cleanup = FileCleanupService(storage.upload_dir)
+        for handle in managed:
+            await asyncio.to_thread(
+                cleanup.schedule_cleanup,
+                handle.source_id,
+                "upload-failed-or-incomplete",
+            )
+    except (AttributeError, OSError, ValueError):
+        # An intact quarantine record remains eligible for the age scan.
+        pass
 
 
 async def _validate_saved_upload(
@@ -238,27 +289,58 @@ async def _clear_state_for_draft(state: FSMContext, draft_id: str) -> None:
 
 @router.callback_query(F.data.startswith("upload:save:"))
 async def save_draft(call: CallbackQuery, state: FSMContext, family_id: int, db_user_id: int) -> None:
+    handles: list[UploadHandle] = []
+    lifecycle_lock = None
+    draft_id = ""
     try:
         draft_id = _callback_draft_id(call, "save")
+        storage = FileStorage(settings.upload_dir, settings.max_upload_size_bytes)
+        lifecycle_lock = await asyncio.to_thread(storage.acquire_lifecycle_lock)
         await call.message.edit_text("Сохраняю рецепт...", reply_markup=None)
         async with session_maker() as session:
             service = DraftService(session)
-            await service.get_reviewing_draft(
+            get_owned = getattr(service, "get_owned_draft", service.get_reviewing_draft)
+            persisted_draft = await get_owned(
                 draft_id=draft_id,
                 family_id=family_id,
                 user_id=db_user_id,
             )
+            handles = storage.handles_from_payload(
+                getattr(persisted_draft, "payload", {})
+            )
+            for handle in handles:
+                await asyncio.to_thread(storage.request_promotion, handle)
             recipe = await service.save_draft(
                 draft_id=draft_id,
                 family_id=family_id,
                 user_id=db_user_id,
             )
+        try:
+            for handle in handles:
+                await asyncio.to_thread(storage.promote, handle, recipe.id)
+        except (OSError, ValueError):
+            await call.message.edit_text(
+                "Рецепт сохранён, но исходные файлы ещё не готовы. "
+                "Нажмите «Сохранить» ещё раз для повтора.",
+                reply_markup=upload_draft_keyboard(draft_id),
+            )
+            return
     except DraftUnavailableError:
         await call.message.edit_text(
             "Этот черновик уже недоступен. Используйте последнюю карточку черновика.",
             reply_markup=None,
         )
         return
+    except (InvalidUploadHandleError, OSError, RuntimeError, TimeoutError, ValueError):
+        await call.message.edit_text(
+            "Не удалось безопасно завершить сохранение рецепта. "
+            "Повторите попытку или обратитесь к оператору для восстановления.",
+            reply_markup=upload_draft_keyboard(draft_id) if draft_id else None,
+        )
+        return
+    finally:
+        if lifecycle_lock is not None:
+            await asyncio.to_thread(lifecycle_lock.release)
     await _clear_state_for_draft(state, draft_id)
     await call.message.edit_text(
         f"Рецепт сохранен: {recipe.category.title} #{recipe.number_in_category} - {recipe.title}",
@@ -277,7 +359,16 @@ async def cancel_draft(
     try:
         draft_id = _callback_draft_id(call, "cancel")
         async with session_maker() as session:
-            cancelled = await DraftService(session).cancel_draft(
+            service = DraftService(session)
+            persisted_draft = await service.get_reviewing_draft(
+                draft_id=draft_id,
+                family_id=family_id,
+                user_id=db_user_id,
+            )
+            source_handles = list(
+                getattr(persisted_draft, "payload", {}).get("source_handles", [])
+            )
+            cancelled = await service.cancel_draft(
                 draft_id=draft_id,
                 family_id=family_id,
                 user_id=db_user_id,
@@ -290,6 +381,18 @@ async def cancel_draft(
             reply_markup=None,
         )
         return
+    storage = FileStorage(settings.upload_dir, settings.max_upload_size_bytes)
+    cleanup = FileCleanupService(settings.upload_dir)
+    for item in source_handles:
+        try:
+            handle = storage.handle_from_data(item)
+            await asyncio.to_thread(
+                cleanup.schedule_cleanup,
+                handle.source_id,
+                "draft-cancelled",
+            )
+        except (OSError, ValueError):
+            pass
     await _clear_state_for_draft(state, draft_id)
     await call.message.edit_text(
         "Сохранение отменено. Рецепт не добавлен в базу.",

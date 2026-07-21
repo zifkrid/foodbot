@@ -84,6 +84,15 @@ class DraftService:
             raise DraftUnavailableError("Draft is stale or unavailable.")
         return draft
 
+    async def get_owned_draft(
+        self,
+        draft_id: str,
+        family_id: int,
+        user_id: int,
+    ) -> RecipeDraft:
+        """Load an owned draft, including SAVED drafts used for promotion retries."""
+        return await self._owned_draft(draft_id, family_id, user_id)
+
     @stable_write
     async def update_draft_payload(
         self,

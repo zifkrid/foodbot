@@ -245,20 +245,42 @@ class RecipeService:
                 found.append(recipe)
         return found
 
-    @stable_write
     async def delete_recipe(self, family_id: int, category_word: str, number: int) -> bool:
+        return await self.delete_recipe_with_source(family_id, category_word, number) is not None
+
+    async def get_recipe_by_category_number(
+        self,
+        family_id: int,
+        category_word: str,
+        number: int,
+    ) -> Recipe | None:
         slug = CATEGORY_WORDS.get(category_word.lower())
         if slug is None:
             raise ValueError("категория должна быть: завтрак, обед или ужин")
         category = await self.categories.by_slug(slug)
         if category is None:
-            return False
+            return None
+        return await self.recipes.by_category_number(family_id, category.id, number)
+
+    @stable_write
+    async def delete_recipe_with_source(
+        self,
+        family_id: int,
+        category_word: str,
+        number: int,
+    ) -> Recipe | None:
+        slug = CATEGORY_WORDS.get(category_word.lower())
+        if slug is None:
+            raise ValueError("категория должна быть: завтрак, обед или ужин")
+        category = await self.categories.by_slug(slug)
+        if category is None:
+            return None
         recipe = await self.recipes.by_category_number(family_id, category.id, number)
         if recipe is None:
-            return False
+            return None
         await self.session.delete(recipe)
         await commit_write(self.session)
-        return True
+        return recipe
 
     @stable_write
     async def delete_recipe_by_id(

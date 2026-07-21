@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     ocr_timeout_seconds: float = Field(45.0, alias="OCR_TIMEOUT_SECONDS", gt=0)
     ocr_max_workers: int = Field(2, alias="OCR_MAX_WORKERS", gt=0)
     ocr_pdf_dpi: int = Field(150, alias="OCR_PDF_DPI", gt=0)
+    source_delete_retention_days: int = Field(7, alias="SOURCE_DELETE_RETENTION_DAYS", ge=0)
     allowed_telegram_user_ids: Annotated[set[int], NoDecode] = Field(
         default_factory=set, alias="ALLOWED_TELEGRAM_USER_IDS"
     )
