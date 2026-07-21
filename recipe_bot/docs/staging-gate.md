@@ -172,11 +172,16 @@ live DB не изменяется.
 
 ## 7. Executed rollback
 
-Выполните обе ветви из [`vps-update.md`](vps-update.md): сначала read-only
-compatibility preflight предыдущего pinned image, затем фактический start previous
-image, green `python -m app.healthcheck`, live `/start` и write/read case. Если DB
-incompatible, используйте verified pre-migration backup и documented candidate
-restore. Верните current image после его compatibility preflight.
+Previous image не содержит `app.healthcheck`, поэтому выполните точные команды из
+[`vps-update.md`](vps-update.md) с `docker-compose.rollback.yml`: read-only
+database preflight и `import app.main`, затем фактический start previous image,
+running process/log evidence, live `/start` и write/read case. Если DB
+incompatible, используйте verified pre-migration backup и
+`python -m scripts.rollback_storage replace-database` в current image. Архив uploads
+также создавайте через `scripts.rollback_storage archive-uploads`. Оба helper-вызова
+выполняются через Compose от service UID/GID `10001:10001`, поэтому host deploy user
+не должен обходить mode `750`. Верните current image без override, подтвердите green
+`python -m app.healthcheck`, затем повторите live `/start` и write/read.
 
 Rollback считается `PENDING`, пока previous image фактически не запускался.
 

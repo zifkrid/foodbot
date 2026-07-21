@@ -138,6 +138,8 @@ def run_self_test() -> RestoreDrillResult:
         config = _migration_config(source)
         command.upgrade(config, "head")
         head = ScriptDirectory.from_config(config).get_current_head()
+        if head is None:
+            raise RestoreDrillError("alembic head is missing")
         with closing(sqlite3.connect(source)) as connection:
             connection.execute("INSERT INTO families (title) VALUES (?)", (sentinel,))
             connection.commit()

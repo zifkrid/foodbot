@@ -80,6 +80,8 @@ def check_health(
     ):
         return {"status": "error", "reason": "heartbeat_invalid"}
     current_time = time.time() if now is None else now
+    if timestamp > current_time:
+        return {"status": "error", "reason": "heartbeat_in_future"}
     if current_time - timestamp > max_age_seconds:
         return {"status": "error", "reason": "heartbeat_stale"}
     return {"status": "ok", "reason": "ready"}

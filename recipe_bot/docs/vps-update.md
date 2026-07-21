@@ -51,11 +51,19 @@ docker compose logs --tail=200 bot
 BACKUP_DB="backups/recipes_before_update_$(date +%Y-%m-%d_%H-%M-%S).db"
 docker compose exec -T bot python -m app.services.backup_service \
   data/recipes.db "$BACKUP_DB"
-tar -czf "backups/uploads_before_update_$(date +%Y-%m-%d_%H-%M-%S).tar.gz" uploads
+docker compose down
+UPLOADS_BACKUP="backups/uploads_before_update_$(date +%Y-%m-%d_%H-%M-%S).tar.gz"
+FOODBOT_IMAGE="$CURRENT_IMAGE" docker compose run --rm --no-deps bot \
+  python -m scripts.rollback_storage archive-uploads \
+  --uploads uploads \
+  --destination "$UPLOADS_BACKUP"
 ```
 
 Нельзя делать plain file copy работающей SQLite DB. `backup_service` использует
 SQLite Online Backup API и проверяет integrity/FK до публикации файла.
+Архив uploads создаётся только после остановки poller. Helper запускается Compose от
+service UID/GID `10001:10001`, читает каталоги с mode `750`, проверяет все члены tar и
+публикует архив атомарно; host deploy user не должен обходить ownership или permissions.
 
 Сделайте disposable restore drill backup текущим образом:
 
@@ -106,30 +114,39 @@ docker compose logs --tail=200 bot
 
 ## 5. Read-only database compatibility preflight для rollback
 
-Сначала остановите current poller. Предыдущий image должен прочитать текущую DB и
-сам подтвердить exact Alembic head; команда не мигрирует базу:
+Сначала остановите current poller. Commit `8dbad85` еще не содержит
+`app.healthcheck`, поэтому previous image всегда запускается с отдельным
+`docker-compose.rollback.yml`, который отключает только новый healthcheck.
+Предыдущий image должен прочитать текущую DB, подтвердить exact Alembic head и
+импортировать свой обычный process entrypoint. Обе команды используют интерфейсы,
+которые уже присутствовали в baseline, и ничего не мигрируют:
 
 ```bash
 set -euo pipefail
 docker compose down
-FOODBOT_IMAGE="$PREVIOUS_IMAGE" docker compose pull bot
-FOODBOT_IMAGE="$PREVIOUS_IMAGE" docker compose run --rm --no-deps bot \
+FOODBOT_IMAGE="$PREVIOUS_IMAGE" docker compose \
+  -f docker-compose.yml -f docker-compose.rollback.yml pull bot
+FOODBOT_IMAGE="$PREVIOUS_IMAGE" docker compose -f docker-compose.yml -f docker-compose.rollback.yml run --rm --no-deps bot \
   python -c "from app.config import settings; from app.db.database import assert_database_revision; assert_database_revision(settings.database_url); print('rollback_database_compatible')"
+FOODBOT_IMAGE="$PREVIOUS_IMAGE" docker compose -f docker-compose.yml -f docker-compose.rollback.yml run --rm --no-deps bot \
+  python -c "import app.main; print('previous_image_process_import_ok')"
 ```
 
-Если команда успешна, rollback без database restore допустим:
+Если обе команды успешны, rollback без database restore допустим. Health status
+для previous image намеренно отсутствует; process evidence — running container,
+логи и live Telegram:
 
 ```bash
 set -euo pipefail
 export FOODBOT_IMAGE="$PREVIOUS_IMAGE"
-docker compose up -d --no-build bot
-docker compose exec -T bot python -m app.healthcheck
-docker compose ps
+docker compose -f docker-compose.yml -f docker-compose.rollback.yml up -d --no-build bot
+docker compose -f docker-compose.yml -f docker-compose.rollback.yml ps
+docker compose -f docker-compose.yml -f docker-compose.rollback.yml logs --tail=200 bot
 ```
 
-Выполните live smoke. Запишите оба digest, вывод compatibility preflight,
-readiness и observed Telegram result. После evidence верните current image только
-через такую же остановку и preflight.
+Выполните live `/start` и write/read: создайте disposable recipe, перечитайте его
+и удалите с подтверждением. Запишите оба digest, вывод обоих preflight и observed
+Telegram result. После evidence верните current image только по разделу 8.
 
 ## 6. Rollback с восстановлением несовместимой DB
 
@@ -140,7 +157,7 @@ readiness и observed Telegram result. После evidence верните curren
 ```bash
 set -euo pipefail
 export FOODBOT_IMAGE="$CURRENT_IMAGE"
-PREVIOUS_HEAD="$(FOODBOT_IMAGE="$PREVIOUS_IMAGE" docker compose run --rm --no-deps bot \
+PREVIOUS_HEAD="$(FOODBOT_IMAGE="$PREVIOUS_IMAGE" docker compose -f docker-compose.yml -f docker-compose.rollback.yml run --rm --no-deps bot \
   python -c "from alembic.config import Config; from alembic.script import ScriptDirectory; print(ScriptDirectory.from_config(Config('alembic.ini')).get_current_head())")"
 docker compose run --rm --no-deps bot python -m scripts.restore_drill \
   --backup "$BACKUP_DB" \
@@ -148,40 +165,46 @@ docker compose run --rm --no-deps bot python -m scripts.restore_drill \
   --sentinel-title "$SENTINEL_TITLE"
 ```
 
-После PASS создайте новый candidate через SQLite restore. Контейнер должен быть
-остановлен, WAL/SHM sidecars отсутствовать:
+После PASS выполните замену через helper current image. Контейнер должен оставаться
+остановленным:
 
 ```bash
 set -euo pipefail
 docker compose down
-test ! -e data/recipes.db-wal
-test ! -e data/recipes.db-shm
-candidate="data/recipes.restore-$(date +%Y-%m-%d_%H-%M-%S).db"
-sqlite3 "$candidate" ".restore '$BACKUP_DB'"
-docker compose run --rm --no-deps bot python -m scripts.restore_drill \
-  --backup "$candidate" \
+PRESERVED_DB="backups/recipes_before_atomic_replace_$(date +%Y-%m-%d_%H-%M-%S).db"
+FOODBOT_IMAGE="$CURRENT_IMAGE" docker compose run --rm --no-deps bot \
+  python -m scripts.rollback_storage replace-database \
+  --live-database data/recipes.db \
+  --source-backup "$BACKUP_DB" \
+  --preserved-backup "$PRESERVED_DB" \
   --expected-revision "$PREVIOUS_HEAD" \
   --sentinel-title "$SENTINEL_TITLE"
-preserved="backups/recipes_before_restore_$(date +%Y-%m-%d_%H-%M-%S).db"
-mv data/recipes.db "$preserved"
-mv "$candidate" data/recipes.db
-sudo chown 10001:10001 data/recipes.db
-chmod 640 data/recipes.db
 ```
+
+`scripts.rollback_storage` работает от UID/GID `10001:10001`, захватывает тот же
+`bot.lock`, который использует poller, и fail-closed проверяет `-wal`/`-shm`: ошибка
+permissions не считается отсутствием sidecar. Helper сначала создаёт и проверяет
+`$PRESERVED_DB`, затем восстанавливает backup SQLite Online Backup API в candidate в
+каталоге `data`, проверяет integrity/FK/sentinel/revision и только после этого выполняет
+`os.replace` на том же диске (`same filesystem`). Host `tar`, `sqlite3`, `mv`,
+`sudo chown` и ослабление mode `750` для этой процедуры не нужны.
 
 Теперь previous image обязан повторно пройти read-only compatibility preflight:
 
 ```bash
 set -euo pipefail
-FOODBOT_IMAGE="$PREVIOUS_IMAGE" docker compose run --rm --no-deps bot \
+FOODBOT_IMAGE="$PREVIOUS_IMAGE" docker compose -f docker-compose.yml -f docker-compose.rollback.yml run --rm --no-deps bot \
   python -c "from app.config import settings; from app.db.database import assert_database_revision; assert_database_revision(settings.database_url); print('rollback_database_compatible')"
+FOODBOT_IMAGE="$PREVIOUS_IMAGE" docker compose -f docker-compose.yml -f docker-compose.rollback.yml run --rm --no-deps bot \
+  python -c "import app.main; print('previous_image_process_import_ok')"
 export FOODBOT_IMAGE="$PREVIOUS_IMAGE"
-docker compose up -d --no-build bot
-docker compose exec -T bot python -m app.healthcheck
+docker compose -f docker-compose.yml -f docker-compose.rollback.yml up -d --no-build bot
+docker compose -f docker-compose.yml -f docker-compose.rollback.yml ps
 ```
 
-Если move или preflight не прошли, не запускайте poller. Верните сохраненный DB
-только после анализа sidecars и повторного disposable drill.
+Если helper или preflight не прошли, не запускайте poller. До финального атомарного
+replace live DB остаётся прежней, а verified `$PRESERVED_DB` сохраняется для анализа;
+возврат выполняйте только после повторного disposable drill.
 
 ## 7. Обязательная rollback evidence
 
@@ -190,9 +213,33 @@ Rollback считается выполненным только если на di
 1. pinned `CURRENT_IMAGE` и `PREVIOUS_IMAGE` digests;
 2. остановка current poller;
 3. read-only `assert_database_revision` previous image;
-4. запуск previous image и green `python -m app.healthcheck`;
+4. запуск previous image с rollback override, running process и чистые startup logs;
 5. live `/start` и один write/read сценарий;
 6. возврат current image после compatibility preflight.
 
 Image scan, restore и rollback нельзя отмечать PASS по одному лишь наличию команд
 в этом документе.
+
+## 8. Возврат current image и полного healthcheck
+
+Сначала остановите previous image тем же file set. Затем верните current image
+без rollback override: только базовый Compose восстанавливает полный heartbeat,
+schema и database healthcheck.
+
+```bash
+set -euo pipefail
+export FOODBOT_IMAGE="$PREVIOUS_IMAGE"
+docker compose -f docker-compose.yml -f docker-compose.rollback.yml down
+export FOODBOT_IMAGE="$CURRENT_IMAGE"
+docker compose pull bot
+docker compose run --rm --no-deps bot \
+  python -c "from app.config import settings; from app.db.database import assert_database_revision; assert_database_revision(settings.database_url); print('current_database_compatible')"
+docker compose up -d --no-build bot
+docker compose exec -T bot python -m app.healthcheck
+docker compose ps
+docker compose logs --tail=200 bot
+```
+
+Повторите live `/start` и write/read. Не добавляйте
+`docker-compose.rollback.yml` к current `up`: иначе новый healthcheck останется
+отключенным и return evidence недействителен.

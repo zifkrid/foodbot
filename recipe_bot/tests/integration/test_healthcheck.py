@@ -85,6 +85,35 @@ def test_health_probe_fails_closed_and_reports_only_machine_safe_reasons(
     assert "sqlite" not in serialized.lower()
 
 
+@pytest.mark.parametrize(
+    ("published_at", "observed_at"),
+    [
+        (10_000.0, 100.0),
+        (100.0, 99.0),
+    ],
+    ids=["corrupt-future-timestamp", "clock-moved-backward"],
+)
+def test_health_probe_rejects_heartbeat_from_the_future(
+    tmp_path: Path,
+    published_at: float,
+    observed_at: float,
+) -> None:
+    health = _health_module()
+    database = tmp_path / "ready.db"
+    heartbeat = tmp_path / "heartbeat.json"
+    _migrate_to_head(database)
+    health.write_heartbeat(heartbeat, now=published_at)
+
+    result = health.check_health(
+        f"sqlite+aiosqlite:///{database.as_posix()}",
+        heartbeat,
+        max_age_seconds=60,
+        now=observed_at,
+    )
+
+    assert result == {"status": "error", "reason": "heartbeat_in_future"}
+
+
 @pytest.mark.asyncio
 async def test_heartbeat_supervisor_removes_readiness_on_clean_shutdown(
     tmp_path: Path,
