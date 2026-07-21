@@ -1,4 +1,5 @@
 import asyncio
+import time
 from datetime import timedelta
 
 from aiogram import F, Router
@@ -8,6 +9,7 @@ from aiogram.types import CallbackQuery, Message
 from app.bot.keyboards import delete_confirmation_keyboard, recipe_card_keyboard
 from app.config import settings
 from app.db.database import session_maker
+from app.observability import PublicError, report_failure
 from app.services.file_cleanup_service import FileCleanupService
 from app.services.file_storage import FileStorage
 from app.services.recipe_service import RecipeService
@@ -17,6 +19,7 @@ router = Router()
 
 @router.message(Command("delete"))
 async def delete_recipe(message: Message, family_id: int) -> None:
+    started_at = time.monotonic()
     parts = (message.text or "").split()
     if len(parts) != 3:
         await message.answer("Для удаления напишите: /delete категория номер, например /delete завтрак 3")
@@ -37,9 +40,12 @@ async def delete_recipe(message: Message, family_id: int) -> None:
             await message.answer("Рецепт удален.")
         else:
             await message.answer("Рецепт не найден в вашей семейной базе.")
-    except (OSError, TimeoutError, ValueError):
+    except (OSError, TimeoutError, ValueError) as exc:
+        error = PublicError(
+            "delete_failed", "Не удалось безопасно удалить рецепт. Рецепт не удалён.", True
+        )
         await message.answer(
-            "Не удалось безопасно удалить рецепт. Рецепт не удалён."
+            report_failure(error, operation="failure", started_at=started_at, exc=exc)
         )
     finally:
         if lifecycle_lock is not None:
@@ -62,6 +68,7 @@ async def confirm_delete_recipe(call: CallbackQuery, family_id: int) -> None:
 
 @router.callback_query(F.data.startswith("delete:yes:"))
 async def delete_recipe_confirmed(call: CallbackQuery, family_id: int) -> None:
+    started_at = time.monotonic()
     recipe_id = int(call.data.rsplit(":", 1)[1])
     storage = FileStorage(settings.upload_dir, settings.max_upload_size_bytes)
     lifecycle_lock = None
@@ -79,9 +86,14 @@ async def delete_recipe_confirmed(call: CallbackQuery, family_id: int) -> None:
                 await call.answer("Рецепт не найден", show_alert=True)
                 return
             title = f"{recipe.category.title} #{recipe.number_in_category} - {recipe.title}"
-    except (OSError, TimeoutError, ValueError):
+    except (OSError, TimeoutError, ValueError) as exc:
+        error = PublicError(
+            "delete_failed",
+            "Не удалось безопасно запланировать хранение исходника. Рецепт не удалён.",
+            True,
+        )
         await call.message.edit_text(
-            "Не удалось безопасно запланировать хранение исходника. Рецепт не удалён."
+            report_failure(error, operation="failure", started_at=started_at, exc=exc)
         )
         return
     finally:

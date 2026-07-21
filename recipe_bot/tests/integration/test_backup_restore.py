@@ -241,5 +241,8 @@ async def test_backup_command_reports_stable_failure_for_malformed_sqlite(
     await backup_command(message)
 
     reply = message.answer.await_args.args[0]
-    assert reply.startswith("Резервная копия не создана:")
+    assert reply.startswith("Резервная копия не создана. Попробуйте позже.")
+    assert "Код обращения:" in reply
+    assert "not a database" not in reply
+    assert str(source) not in reply
     assert list((tmp_path / "backups").glob("recipes_*.db")) == []

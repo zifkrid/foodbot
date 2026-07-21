@@ -13,6 +13,13 @@ from app.bot.keyboards import main_menu_keyboard, upload_draft_keyboard
 from app.bot.states import UploadStates
 from app.config import settings
 from app.db.database import session_maker
+from app.observability import (
+    PublicError,
+    current_correlation_id,
+    record_event,
+    record_protected_failure,
+    report_failure,
+)
 from app.services.draft_service import DraftService, DraftUnavailableError
 from app.services.file_cleanup_service import FileCleanupService
 from app.services.file_storage import (
@@ -52,6 +59,7 @@ OCR_EXECUTOR = OCRExecutor(
     max_chars=settings.max_ocr_chars,
     pdf_dpi=settings.ocr_pdf_dpi,
 )
+LLM_FALLBACK_WARNING = "LLM-парсер недоступен; использован локальный парсер."
 
 
 @router.message(F.document | F.photo)
@@ -95,6 +103,8 @@ async def _process_upload_messages(
     db_user_id: int,
 ) -> None:
     message = messages[0]
+    started_at = time.monotonic()
+    status = None
     file_handles: list[UploadHandle] = []
     draft_persisted = False
     storage: FileStorage | None = None
@@ -136,7 +146,11 @@ async def _process_upload_messages(
                     parsed = await LLMRecipeParser().parse(ocr_text)
                 except Exception as exc:
                     parsed = RecipeParser().parse(ocr_text)
-                    parser_warning = f"\n\nLLM-парсер недоступен, использован локальный parser: {exc}"
+                    record_llm_fallback(exc, started_at=started_at)
+                    parser_warning = (
+                        f"\n\n{LLM_FALLBACK_WARNING} "
+                        f"Код обращения: {current_correlation_id()}"
+                    )
             else:
                 parsed = RecipeParser().parse(ocr_text)
 
@@ -174,33 +188,130 @@ async def _process_upload_messages(
             draft_message_chat_id=status.chat.id,
             draft_message_id=status.message_id,
         )
-    except UnsupportedFileTypeError:
-        await message.answer("Поддерживаются только файлы .jpg, .jpeg, .png и .pdf.", reply_markup=main_menu_keyboard())
-    except UploadRejected:
-        await message.answer(
-            "Файл не прошёл проверку формата или безопасных ограничений.",
-            reply_markup=main_menu_keyboard(),
+        record_event(
+            correlation_id=current_correlation_id(),
+            operation="upload",
+            duration=time.monotonic() - started_at,
+            outcome="success",
+            error_code="none",
         )
-    except OCRTimeout:
-        await message.answer(
-            "Распознавание заняло слишком много времени. Попробуйте файл меньшего размера.",
-            reply_markup=main_menu_keyboard(),
+    except UnsupportedFileTypeError as exc:
+        await _finish_upload_failure(
+            status,
+            message,
+            PublicError(
+                "unsupported_file",
+                "Поддерживаются только файлы .jpg, .jpeg, .png и .pdf.",
+                False,
+            ),
+            exc,
+            started_at,
         )
-    except OCRUnavailable:
-        await message.answer(
-            "Не удалось распознать файл. Проверьте его и попробуйте снова.",
-            reply_markup=main_menu_keyboard(),
+    except UploadRejected as exc:
+        await _finish_upload_failure(
+            status,
+            message,
+            PublicError(
+                "upload_rejected",
+                "Файл не прошёл проверку формата или безопасных ограничений.",
+                False,
+            ),
+            exc,
+            started_at,
         )
-    except OSError:
-        await message.answer(
-            "Не удалось надёжно сохранить файл. Попробуйте позже.",
-            reply_markup=main_menu_keyboard(),
+    except OCRTimeout as exc:
+        await _finish_upload_failure(
+            status,
+            message,
+            PublicError(
+                "ocr_timeout",
+                "Распознавание заняло слишком много времени. Попробуйте файл меньшего размера.",
+                True,
+            ),
+            exc,
+            started_at,
+        )
+    except OCRUnavailable as exc:
+        await _finish_upload_failure(
+            status,
+            message,
+            PublicError(
+                "ocr_unavailable",
+                "Не удалось распознать файл. Проверьте его и попробуйте снова.",
+                True,
+            ),
+            exc,
+            started_at,
+        )
+    except OSError as exc:
+        await _finish_upload_failure(
+            status,
+            message,
+            PublicError(
+                "storage_error",
+                "Не удалось надёжно сохранить файл. Попробуйте позже.",
+                True,
+            ),
+            exc,
+            started_at,
         )
     except ValueError as exc:
-        await message.answer(f"Не удалось сохранить рецепт: {exc}", reply_markup=main_menu_keyboard())
+        await _finish_upload_failure(
+            status,
+            message,
+            PublicError(
+                "recipe_invalid", "Не удалось сохранить рецепт. Попробуйте позже.", True
+            ),
+            exc,
+            started_at,
+        )
+    except PublicError as exc:
+        await _finish_upload_failure(status, message, exc, exc, started_at)
+    except Exception as exc:
+        error = PublicError(
+            "upload_failed", "Не удалось обработать файл. Попробуйте позже.", True
+        )
+        await _finish_upload_failure(status, message, error, exc, started_at)
     finally:
         if not draft_persisted:
             await _schedule_incomplete_uploads(storage, file_handles)
+
+
+async def _finish_upload_failure(
+    status,
+    message: Message,
+    error: PublicError,
+    exc: BaseException,
+    started_at: float,
+) -> None:
+    text = report_failure(error, operation="upload", started_at=started_at, exc=exc)
+    if status is not None:
+        try:
+            await status.edit_text(text, reply_markup=main_menu_keyboard())
+            return
+        except Exception as send_exc:
+            record_protected_failure(
+                correlation_id=current_correlation_id(),
+                error_code="telegram_failure",
+                exc=send_exc,
+            )
+    await message.answer(text, reply_markup=main_menu_keyboard())
+
+
+def record_llm_fallback(exc: BaseException, *, started_at: float) -> None:
+    correlation_id = current_correlation_id()
+    record_event(
+        correlation_id=correlation_id,
+        operation="fallback",
+        duration=time.monotonic() - started_at,
+        outcome="fallback",
+        error_code="llm_unavailable",
+    )
+    record_protected_failure(
+        correlation_id=correlation_id,
+        error_code="llm_unavailable",
+        exc=exc,
+    )
 
 
 async def _save_quarantined(storage: FileStorage, message: Message) -> UploadHandle:
@@ -289,6 +400,7 @@ async def _clear_state_for_draft(state: FSMContext, draft_id: str) -> None:
 
 @router.callback_query(F.data.startswith("upload:save:"))
 async def save_draft(call: CallbackQuery, state: FSMContext, family_id: int, db_user_id: int) -> None:
+    started_at = time.monotonic()
     handles: list[UploadHandle] = []
     lifecycle_lock = None
     draft_id = ""
@@ -318,23 +430,38 @@ async def save_draft(call: CallbackQuery, state: FSMContext, family_id: int, db_
         try:
             for handle in handles:
                 await asyncio.to_thread(storage.promote, handle, recipe.id)
-        except (OSError, ValueError):
-            await call.message.edit_text(
+        except (OSError, ValueError) as exc:
+            error = PublicError(
+                "source_promotion_pending",
                 "Рецепт сохранён, но исходные файлы ещё не готовы. "
                 "Нажмите «Сохранить» ещё раз для повтора.",
+                True,
+            )
+            await call.message.edit_text(
+                report_failure(error, operation="save", started_at=started_at, exc=exc),
                 reply_markup=upload_draft_keyboard(draft_id),
             )
             return
-    except DraftUnavailableError:
-        await call.message.edit_text(
+    except DraftUnavailableError as exc:
+        error = PublicError(
+            "draft_unavailable",
             "Этот черновик уже недоступен. Используйте последнюю карточку черновика.",
+            False,
+        )
+        await call.message.edit_text(
+            report_failure(error, operation="save", started_at=started_at, exc=exc),
             reply_markup=None,
         )
         return
-    except (InvalidUploadHandleError, OSError, RuntimeError, TimeoutError, ValueError):
-        await call.message.edit_text(
+    except (InvalidUploadHandleError, OSError, RuntimeError, TimeoutError, ValueError) as exc:
+        error = PublicError(
+            "save_failed",
             "Не удалось безопасно завершить сохранение рецепта. "
             "Повторите попытку или обратитесь к оператору для восстановления.",
+            True,
+        )
+        await call.message.edit_text(
+            report_failure(error, operation="save", started_at=started_at, exc=exc),
             reply_markup=upload_draft_keyboard(draft_id) if draft_id else None,
         )
         return
@@ -347,6 +474,13 @@ async def save_draft(call: CallbackQuery, state: FSMContext, family_id: int, db_
         reply_markup=None,
     )
     await call.message.answer("Меню доступно ниже.", reply_markup=main_menu_keyboard())
+    record_event(
+        correlation_id=current_correlation_id(),
+        operation="save",
+        duration=time.monotonic() - started_at,
+        outcome="success",
+        error_code="none",
+    )
 
 
 @router.callback_query(F.data.startswith("upload:cancel:"))

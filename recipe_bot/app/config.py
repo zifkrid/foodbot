@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     openai_api_key: str | None = Field(None, alias="OPENAI_API_KEY")
     openai_model: str = Field("gpt-5.4-mini", alias="OPENAI_MODEL")
     openai_base_url: str | None = Field(None, alias="OPENAI_BASE_URL")
+    llm_timeout_seconds: float = Field(30.0, alias="LLM_TIMEOUT_SECONDS", gt=0)
+    llm_max_input_chars: int = Field(50_000, alias="LLM_MAX_INPUT_CHARS", gt=0)
+    llm_max_attempts: int = Field(2, alias="LLM_MAX_ATTEMPTS", gt=0)
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
