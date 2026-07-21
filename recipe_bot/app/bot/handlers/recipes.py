@@ -10,8 +10,9 @@ from app.bot.keyboards import (
     recipe_list_keyboard,
 )
 from app.db.database import session_maker
-from app.bot.handlers.planning import PLAN_SELECTIONS
+from app.services.plan_state_service import plan_state_service
 from app.services.recipe_service import RecipeService
+from app.services.telegram_renderer import TelegramRenderer, edit_pages
 
 router = Router()
 
@@ -50,13 +51,15 @@ async def show_category(call: CallbackQuery, family_id: int) -> None:
 async def show_recipe(call: CallbackQuery, family_id: int) -> None:
     recipe_id = int(call.data.split(":")[1])
     async with session_maker() as session:
-        service = RecipeService(session)
-        recipe = await service.get_recipe(family_id, recipe_id)
-        card = None if recipe is None else service.format_recipe_card(recipe)
-    if card is None:
+        recipe = await RecipeService(session).get_recipe(family_id, recipe_id)
+    if recipe is None:
         await call.answer("Рецепт не найден", show_alert=True)
         return
-    await call.message.edit_text(card, reply_markup=recipe_card_keyboard(recipe_id, recipe.category_id))
+    await edit_pages(
+        call.message,
+        TelegramRenderer().recipe_pages(recipe),
+        reply_markup=recipe_card_keyboard(recipe_id, recipe.category_id),
+    )
 
 
 @router.callback_query(F.data.startswith("plan:add:"))
@@ -67,5 +70,5 @@ async def add_recipe_to_plan(call: CallbackQuery, family_id: int) -> None:
     if recipe is None:
         await call.answer("Рецепт не найден", show_alert=True)
         return
-    PLAN_SELECTIONS.setdefault(call.from_user.id, set()).add(recipe_id)
+    plan_state_service.add(call.from_user.id, recipe_id)
     await call.answer(f"Добавлено в план: {recipe.category.title} #{recipe.number_in_category}", show_alert=False)

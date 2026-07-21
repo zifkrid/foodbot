@@ -2,23 +2,19 @@ import re
 from math import ceil
 
 from app.schemas.shopping_list import ShoppingList, ShoppingListItem
+from app.services.category_vocabulary import CATEGORY_ALIASES, CATEGORY_PATTERN
 from app.utils.text import is_likely_instruction, normalize_name
 from app.utils.units import UnitValue, convert_to_base, is_approximate_unit, units_compatible
 
-CATEGORY_ALIASES = {
-    "завтрак": "breakfast",
-    "завтраки": "breakfast",
-    "обед": "lunch",
-    "обеды": "lunch",
-    "ужин": "dinner",
-    "ужины": "dinner",
-}
 APPROXIMATE_PRODUCT_NAMES = {"кунжут", "сахарозаменитель", "подсластитель"}
 ROUND_UP_TO_PIECE_PRODUCT_NAMES = {"лимон"}
 
 
 def parse_plan_text(text: str) -> dict[str, list[int]]:
-    pattern = re.compile(r"(завтраки?|обеды?|ужины?)\s*:\s*([^:]+?)(?=,\s*(?:завтраки?|обеды?|ужины?)\s*:|$)", re.I)
+    pattern = re.compile(
+        rf"({CATEGORY_PATTERN})\s*:\s*([^:]+?)(?=,\s*(?:{CATEGORY_PATTERN})\s*:|$)",
+        re.I,
+    )
     result: dict[str, list[int]] = {}
     for category, numbers in pattern.findall(text):
         slug = CATEGORY_ALIASES[category.lower()]

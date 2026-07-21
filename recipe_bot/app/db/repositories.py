@@ -1,8 +1,11 @@
+from __future__ import annotations
+
+import builtins
 from contextlib import asynccontextmanager
 from functools import wraps
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -161,6 +164,15 @@ class CategoryRepository:
         result = await self.session.scalars(select(Category).order_by(Category.id))
         return list(result)
 
+    async def by_slugs(self, slugs: set[str]) -> builtins.list[Category]:
+        if not slugs:
+            return []
+        await self.ensure_defaults()
+        result = await self.session.scalars(
+            select(Category).where(Category.slug.in_(slugs)).order_by(Category.id)
+        )
+        return list(result)
+
 
 class RecipeRepository:
     def __init__(self, session: AsyncSession):
@@ -225,3 +237,49 @@ class RecipeRepository:
             )
             .options(selectinload(Recipe.ingredients), selectinload(Recipe.steps), selectinload(Recipe.category))
         )
+
+    async def by_ids(self, family_id: int, recipe_ids: set[int]) -> list[Recipe]:
+        if not recipe_ids:
+            return []
+        result = await self.session.scalars(
+            select(Recipe)
+            .where(Recipe.family_id == family_id, Recipe.id.in_(recipe_ids))
+            .order_by(Recipe.id)
+            .options(
+                selectinload(Recipe.category),
+                selectinload(Recipe.ingredients),
+                selectinload(Recipe.steps),
+            )
+        )
+        return list(result)
+
+    async def by_category_numbers(
+        self,
+        family_id: int,
+        category_numbers: set[tuple[int, int]],
+    ) -> list[Recipe]:
+        if not category_numbers:
+            return []
+        result = await self.session.scalars(
+            select(Recipe)
+            .where(
+                Recipe.family_id == family_id,
+                tuple_(Recipe.category_id, Recipe.number_in_category).in_(category_numbers),
+            )
+            .options(
+                selectinload(Recipe.category),
+                selectinload(Recipe.ingredients),
+                selectinload(Recipe.steps),
+            )
+        )
+        return list(result)
+
+    async def counts_by_categories(self, family_id: int, category_ids: set[int]) -> dict[int, int]:
+        if not category_ids:
+            return {}
+        rows = await self.session.execute(
+            select(Recipe.category_id, func.count(Recipe.id))
+            .where(Recipe.family_id == family_id, Recipe.category_id.in_(category_ids))
+            .group_by(Recipe.category_id)
+        )
+        return {category_id: count for category_id, count in rows}

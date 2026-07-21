@@ -1,3 +1,5 @@
+from collections.abc import Set as AbstractSet
+
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup
 
 
@@ -121,7 +123,7 @@ def plan_category_keyboard(categories) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def plan_recipe_keyboard(recipes, selected_recipe_ids: set[int]) -> InlineKeyboardMarkup:
+def plan_recipe_keyboard(recipes, selected_recipe_ids: AbstractSet[int]) -> InlineKeyboardMarkup:
     rows = []
     for recipe in recipes:
         mark = "[x] " if recipe.id in selected_recipe_ids else ""

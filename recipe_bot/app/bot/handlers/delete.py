@@ -13,6 +13,7 @@ from app.observability import PublicError, report_failure
 from app.services.file_cleanup_service import FileCleanupService
 from app.services.file_storage import FileStorage
 from app.services.recipe_service import RecipeService
+from app.services.telegram_renderer import TelegramRenderer, edit_pages
 
 router = Router()
 
@@ -126,8 +127,12 @@ async def cancel_delete_recipe(call: CallbackQuery, family_id: int) -> None:
     async with session_maker() as session:
         service = RecipeService(session)
         recipe = await service.get_recipe(family_id, recipe_id)
-        card = None if recipe is None else service.format_recipe_card(recipe)
+        card = None if recipe is None else TelegramRenderer().render_recipe_card(recipe)
     if card is None:
         await call.message.edit_text("Удаление отменено. Рецепт не найден.")
         return
-    await call.message.edit_text(card, reply_markup=recipe_card_keyboard(recipe_id, recipe.category_id))
+    await edit_pages(
+        call.message,
+        TelegramRenderer().paginate(card),
+        reply_markup=recipe_card_keyboard(recipe_id, recipe.category_id),
+    )

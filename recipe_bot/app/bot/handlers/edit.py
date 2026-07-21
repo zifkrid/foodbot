@@ -6,7 +6,8 @@ from aiogram.types import CallbackQuery, Message
 from app.bot.keyboards import recipe_card_keyboard, recipe_edit_keyboard
 from app.bot.states import EditStates
 from app.db.database import session_maker
-from app.services.recipe_service import CATEGORY_WORDS, RecipeService
+from app.services.recipe_service import RecipeService
+from app.services.telegram_renderer import TelegramRenderer, answer_pages
 
 router = Router()
 
@@ -89,15 +90,11 @@ async def rename_recipe_text_command(message: Message, state: FSMContext, family
 
 
 async def _recipe_by_category_number(family_id: int, category_word: str, number: int):
-    slug = CATEGORY_WORDS.get(category_word)
-    if slug is None:
-        raise ValueError("Категория должна быть: завтрак, обед или ужин.")
-
     async with session_maker() as session:
-        service = RecipeService(session)
-        category = await service.categories.by_slug(slug)
-        recipe = None if category is None else await service.recipes.by_category_number(family_id, category.id, number)
-        card = None if recipe is None else service.format_recipe_card(recipe)
+        recipe = await RecipeService(session).get_recipe_by_category_number(
+            family_id, category_word, number
+        )
+        card = None if recipe is None else TelegramRenderer().render_recipe_card(recipe)
     return recipe, card
 
 
@@ -111,7 +108,11 @@ async def _open_recipe_for_edit(message: Message, state: FSMContext, family_id: 
         await message.answer("Рецепт не найден в вашей семейной базе.")
         return
     await state.clear()
-    await message.answer(card, reply_markup=recipe_card_keyboard(recipe.id, recipe.category_id))
+    await answer_pages(
+        message,
+        TelegramRenderer().paginate(card),
+        reply_markup=recipe_card_keyboard(recipe.id, recipe.category_id),
+    )
 
 
 async def _rename_recipe(
@@ -122,22 +123,25 @@ async def _rename_recipe(
     number: int,
     title: str,
 ) -> None:
-    slug = CATEGORY_WORDS.get(category_word)
-    if slug is None:
-        await message.answer("Категория должна быть: завтрак, обед или ужин.")
+    try:
+        async with session_maker() as session:
+            service = RecipeService(session)
+            recipe = await service.get_recipe_by_category_number(family_id, category_word, number)
+            if recipe is not None:
+                recipe = await service.update_recipe_title(family_id, recipe.id, title)
+            card = None if recipe is None else TelegramRenderer().render_recipe_card(recipe)
+    except ValueError as exc:
+        await message.answer(str(exc))
         return
-    async with session_maker() as session:
-        service = RecipeService(session)
-        category = await service.categories.by_slug(slug)
-        recipe = None if category is None else await service.recipes.by_category_number(family_id, category.id, number)
-        if recipe is not None:
-            recipe = await service.update_recipe_title(family_id, recipe.id, title)
-        card = None if recipe is None else service.format_recipe_card(recipe)
     if recipe is None or card is None:
         await message.answer("Рецепт не найден в вашей семейной базе.")
         return
     await state.clear()
-    await message.answer("Название изменено.\n\n" + card, reply_markup=recipe_card_keyboard(recipe.id, recipe.category_id))
+    await answer_pages(
+        message,
+        TelegramRenderer().paginate("Название изменено.\n\n" + card),
+        reply_markup=recipe_card_keyboard(recipe.id, recipe.category_id),
+    )
 
 
 @router.callback_query(F.data.startswith("edit:title:"))
@@ -193,7 +197,7 @@ async def update_recipe_title(message: Message, state: FSMContext, family_id: in
     async with session_maker() as session:
         service = RecipeService(session)
         recipe = await service.update_recipe_title(family_id, int(data["recipe_id"]), message.text or "")
-        card = None if recipe is None else service.format_recipe_card(recipe)
+        card = None if recipe is None else TelegramRenderer().render_recipe_card(recipe)
     await _finish_edit(message, state, card, int(data["recipe_id"]))
 
 
@@ -203,7 +207,7 @@ async def update_recipe_ingredients(message: Message, state: FSMContext, family_
     async with session_maker() as session:
         service = RecipeService(session)
         recipe = await service.update_recipe_ingredients(family_id, int(data["recipe_id"]), message.text or "")
-        card = None if recipe is None else service.format_recipe_card(recipe)
+        card = None if recipe is None else TelegramRenderer().render_recipe_card(recipe)
     await _finish_edit(message, state, card, int(data["recipe_id"]))
 
 
@@ -213,7 +217,7 @@ async def update_recipe_steps(message: Message, state: FSMContext, family_id: in
     async with session_maker() as session:
         service = RecipeService(session)
         recipe = await service.update_recipe_steps(family_id, int(data["recipe_id"]), message.text or "")
-        card = None if recipe is None else service.format_recipe_card(recipe)
+        card = None if recipe is None else TelegramRenderer().render_recipe_card(recipe)
     await _finish_edit(message, state, card, int(data["recipe_id"]))
 
 
@@ -222,4 +226,8 @@ async def _finish_edit(message: Message, state: FSMContext, card: str | None, re
     if card is None:
         await message.answer("Рецепт не найден. Изменения не сохранены.")
         return
-    await message.answer("Изменения сохранены.\n\n" + card, reply_markup=recipe_card_keyboard(recipe_id))
+    await answer_pages(
+        message,
+        TelegramRenderer().paginate("Изменения сохранены.\n\n" + card),
+        reply_markup=recipe_card_keyboard(recipe_id),
+    )

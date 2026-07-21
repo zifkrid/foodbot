@@ -11,20 +11,11 @@ from app.db.repositories import (
     stable_write,
 )
 from app.schemas.recipe import ParsedIngredient, ParsedRecipe
+from app.services.category_vocabulary import category_slug
 from app.services.ingredient_normalizer import IngredientNormalizer
 
 
 HASHTAGS = {"#завтрак", "#обед", "#ужин"}
-CATEGORY_WORDS = {
-    "завтрак": "breakfast",
-    "завтраки": "breakfast",
-    "обед": "lunch",
-    "обеды": "lunch",
-    "ужин": "dinner",
-    "ужины": "dinner",
-}
-
-
 class FamilyMismatchError(ValueError):
     """The requested family does not own the supplied user."""
 
@@ -32,24 +23,24 @@ class FamilyMismatchError(ValueError):
 class RecipeService:
     def __init__(self, session: AsyncSession):
         self.session = session
-        self.categories = CategoryRepository(session)
-        self.recipes = RecipeRepository(session)
+        self._categories = CategoryRepository(session)
+        self._recipes = RecipeRepository(session)
 
     async def category_from_caption(self, caption: str):
         tags = {tag.lower() for tag in re.findall(r"#\w+", caption)}
         matched = tags & HASHTAGS
         if not matched:
             return None
-        return await self.categories.by_hashtag(sorted(matched)[0])
+        return await self._categories.by_hashtag(sorted(matched)[0])
 
     async def list_categories(self):
-        return await self.categories.list()
+        return await self._categories.list()
 
     async def category_by_id(self, category_id: int):
-        return await self.categories.by_id(category_id)
+        return await self._categories.by_id(category_id)
 
     async def list_recipes(self, family_id: int, category_id: int):
-        return await self.recipes.list_by_category(family_id, category_id)
+        return await self._recipes.list_by_category(family_id, category_id)
 
     @stable_write
     async def create_recipe(
@@ -69,7 +60,7 @@ class RecipeService:
         )
         if creator_id is None:
             raise FamilyMismatchError("Recipe creator does not belong to this family.")
-        recipe = await self.recipes.create_with_next_number(
+        recipe = await self._recipes.create_with_next_number(
             family_id=family_id,
             created_by_user_id=created_by_user_id,
             category_id=category.id,
@@ -95,30 +86,8 @@ class RecipeService:
         recipe.category = category
         return recipe
 
-    async def get_recipe_card(self, family_id: int, recipe_id: int) -> str | None:
-        recipe = await self.recipes.by_id(family_id, recipe_id)
-        if recipe is None:
-            return None
-        return self.format_recipe_card(recipe)
-
     async def get_recipe(self, family_id: int, recipe_id: int) -> Recipe | None:
-        return await self.recipes.by_id(family_id, recipe_id)
-
-    def format_recipe_card(self, recipe: Recipe) -> str:
-        ingredients = "\n".join(f"- {item.raw_text}" for item in recipe.ingredients)
-        if not ingredients:
-            ingredients = "- ингредиенты не распознаны"
-        steps = "\n".join(f"{index}. {step.text}" for index, step in enumerate(recipe.steps, start=1))
-        if not steps:
-            steps = "1. шаги приготовления не распознаны"
-        return (
-            f"{recipe.category.title} #{recipe.number_in_category}\n"
-            f"{recipe.title}\n\n"
-            f"Ингредиенты:\n"
-            f"{ingredients}\n\n"
-            f"Шаги приготовления:\n"
-            f"{steps}"
-        )
+        return await self._recipes.by_id(family_id, recipe_id)
 
     def format_parsed_recipe_draft(self, category: Category, parsed_recipe: ParsedRecipe) -> str:
         ingredients = "\n".join(f"- {item.raw_text}" for item in parsed_recipe.ingredients)
@@ -168,7 +137,7 @@ class RecipeService:
 
     @stable_write
     async def update_recipe_title(self, family_id: int, recipe_id: int, title: str) -> Recipe | None:
-        recipe = await self.recipes.by_id(family_id, recipe_id)
+        recipe = await self._recipes.by_id(family_id, recipe_id)
         if recipe is None:
             return None
         recipe.title = title.strip()[:255] or recipe.title
@@ -178,7 +147,7 @@ class RecipeService:
 
     @stable_write
     async def update_recipe_ingredients(self, family_id: int, recipe_id: int, text: str) -> Recipe | None:
-        recipe = await self.recipes.by_id(family_id, recipe_id)
+        recipe = await self._recipes.by_id(family_id, recipe_id)
         if recipe is None:
             return None
         for ingredient in list(recipe.ingredients):
@@ -198,13 +167,13 @@ class RecipeService:
                 )
             )
         await self.session.flush()
-        recipe = await self.recipes.by_id(family_id, recipe_id)
+        recipe = await self._recipes.by_id(family_id, recipe_id)
         await commit_write(self.session)
         return recipe
 
     @stable_write
     async def update_recipe_steps(self, family_id: int, recipe_id: int, text: str) -> Recipe | None:
-        recipe = await self.recipes.by_id(family_id, recipe_id)
+        recipe = await self._recipes.by_id(family_id, recipe_id)
         if recipe is None:
             return None
         for step in list(recipe.steps):
@@ -214,23 +183,33 @@ class RecipeService:
         for index, step in enumerate(self.parse_step_lines(text), start=1):
             recipe.steps.append(Step(recipe_id=recipe.id, position=index, text=step))
         await self.session.flush()
-        recipe = await self.recipes.by_id(family_id, recipe_id)
+        recipe = await self._recipes.by_id(family_id, recipe_id)
         await commit_write(self.session)
         return recipe
 
     async def recipes_for_plan(self, family_id: int, plan: dict[str, list[int]]) -> tuple[list[Recipe], list[str]]:
+        categories = await self._categories.by_slugs(set(plan))
+        categories_by_slug = {category.slug: category for category in categories}
+        counts = await self._recipes.counts_by_categories(family_id, {category.id for category in categories})
+        requested = {
+            (category.id, number)
+            for slug, numbers in plan.items()
+            if (category := categories_by_slug.get(slug)) is not None
+            for number in numbers
+        }
+        loaded = await self._recipes.by_category_numbers(family_id, requested)
+        recipes_by_number = {(recipe.category_id, recipe.number_in_category): recipe for recipe in loaded}
         found: list[Recipe] = []
         warnings: list[str] = []
         for slug, numbers in plan.items():
-            category = await self.categories.by_slug(slug)
+            category = categories_by_slug.get(slug)
             if category is None:
                 continue
-            category_recipes = await self.recipes.list_by_category(family_id, category.id)
-            if not category_recipes:
+            if counts.get(category.id, 0) == 0:
                 warnings.append(f"{category.title}: категория пуста")
                 continue
             for number in numbers:
-                recipe = await self.recipes.by_category_number(family_id, category.id, number)
+                recipe = recipes_by_number.get((category.id, number))
                 if recipe is None:
                     warnings.append(f"{category.title} #{number}: рецепт не найден")
                     continue
@@ -238,12 +217,9 @@ class RecipeService:
         return found, warnings
 
     async def recipes_by_ids(self, family_id: int, recipe_ids: set[int]) -> list[Recipe]:
-        found = []
-        for recipe_id in sorted(recipe_ids):
-            recipe = await self.recipes.by_id(family_id, recipe_id)
-            if recipe is not None:
-                found.append(recipe)
-        return found
+        recipes = await self._recipes.by_ids(family_id, recipe_ids)
+        recipes_by_id = {recipe.id: recipe for recipe in recipes}
+        return [recipes_by_id[recipe_id] for recipe_id in sorted(recipe_ids) if recipe_id in recipes_by_id]
 
     async def delete_recipe(self, family_id: int, category_word: str, number: int) -> bool:
         return await self.delete_recipe_with_source(family_id, category_word, number) is not None
@@ -254,13 +230,13 @@ class RecipeService:
         category_word: str,
         number: int,
     ) -> Recipe | None:
-        slug = CATEGORY_WORDS.get(category_word.lower())
+        slug = category_slug(category_word)
         if slug is None:
             raise ValueError("категория должна быть: завтрак, обед или ужин")
-        category = await self.categories.by_slug(slug)
+        category = await self._categories.by_slug(slug)
         if category is None:
             return None
-        return await self.recipes.by_category_number(family_id, category.id, number)
+        return await self._recipes.by_category_number(family_id, category.id, number)
 
     @stable_write
     async def delete_recipe_with_source(
@@ -269,13 +245,13 @@ class RecipeService:
         category_word: str,
         number: int,
     ) -> Recipe | None:
-        slug = CATEGORY_WORDS.get(category_word.lower())
+        slug = category_slug(category_word)
         if slug is None:
             raise ValueError("категория должна быть: завтрак, обед или ужин")
-        category = await self.categories.by_slug(slug)
+        category = await self._categories.by_slug(slug)
         if category is None:
             return None
-        recipe = await self.recipes.by_category_number(family_id, category.id, number)
+        recipe = await self._recipes.by_category_number(family_id, category.id, number)
         if recipe is None:
             return None
         await self.session.delete(recipe)
@@ -288,7 +264,7 @@ class RecipeService:
         family_id: int,
         recipe_id: int,
     ) -> Recipe | None:
-        recipe = await self.recipes.by_id(family_id, recipe_id)
+        recipe = await self._recipes.by_id(family_id, recipe_id)
         if recipe is None:
             return None
         await self.session.delete(recipe)
