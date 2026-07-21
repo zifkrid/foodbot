@@ -1,5 +1,8 @@
 # Family Recipe Telegram Bot
 
+Release verification and the supported Windows commands are documented in
+[`docs/quality-gate.md`](docs/quality-gate.md).
+
 ## Security and runtime files
 
 Keep runtime secrets and data outside version control. From this project directory,

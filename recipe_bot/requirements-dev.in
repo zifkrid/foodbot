@@ -1,0 +1,9 @@
+-r requirements.in
+
+coverage[toml]>=7.6
+mypy>=1.13
+pip-audit>=2.7
+pytest>=8.0
+pytest-asyncio>=0.23
+pytest-cov>=5.0
+ruff>=0.8

@@ -115,6 +115,7 @@ def test_ocr_service_rejects_combined_text_over_character_limit(
 
 
 @pytest.mark.parametrize("suffix", [".jpg", ".pdf"])
+@pytest.mark.ocr_tools
 def test_corrupt_media_becomes_controlled_ocr_error(tmp_path: Path, suffix: str) -> None:
     path = tmp_path / f"broken{suffix}"
     path.write_bytes(b"broken")

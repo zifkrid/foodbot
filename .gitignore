@@ -9,6 +9,9 @@
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
 
 # Runtime data, user uploads, backups, and logs.
 data/

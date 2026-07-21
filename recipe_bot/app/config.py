@@ -1,4 +1,5 @@
 from functools import lru_cache
+import os
 from pathlib import Path
 from typing import Annotated
 
@@ -31,7 +32,11 @@ class Settings(BaseSettings):
     llm_max_input_chars: int = Field(50_000, alias="LLM_MAX_INPUT_CHARS", gt=0)
     llm_max_attempts: int = Field(2, alias="LLM_MAX_ATTEMPTS", gt=0)
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=os.environ.get("FOODBOT_ENV_FILE", ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
     @field_validator("allowed_telegram_user_ids", mode="before")
     @classmethod

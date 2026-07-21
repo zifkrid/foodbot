@@ -1,0 +1,109 @@
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.mypy]
+python_version = "3.11"
+plugins = ["pydantic.mypy"]
+check_untyped_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+warn_unused_configs = true
+show_error_codes = true
+pretty = true
+# Initial file-level debt baseline. New files and every file not named here are
+# checked, so broad suppressions and silent expansion of the debt set are not
+# possible. Remove entries as their existing boundary/stub debt is paid down.
+exclude = [
+  "app/bot/handlers/delete.py",
+  "app/bot/handlers/edit.py",
+  "app/bot/handlers/planning.py",
+  "app/bot/handlers/recipes.py",
+  "app/bot/handlers/start.py",
+  "app/bot/handlers/upload.py",
+  "app/db/database.py",
+  "app/db/migrations/env.py",
+  "app/db/migrations/versions/",
+  "app/services/draft_service.py",
+  "app/services/file_cleanup_service.py",
+  "app/services/file_storage.py",
+  "app/services/llm_recipe_parser.py",
+  "app/services/ocr_executor.py",
+  "app/services/ocr_service.py",
+  "app/services/recipe_service.py",
+  "app/services/upload_policy.py",
+  "app/utils/process_lock.py",
+  "tests/contract/test_ocr_tools.py",
+  "tests/handlers/test_error_mapping.py",
+  "tests/handlers/test_upload_draft.py",
+  "tests/integration/test_draft_idempotency.py",
+  "tests/integration/test_file_lifecycle.py",
+  "tests/integration/test_file_lifecycle_fail_closed.py",
+  "tests/integration/test_file_lifecycle_safety.py",
+  "tests/integration/test_migrations.py",
+  "tests/unit/test_auth.py",
+  "tests/unit/test_recipe_service.py",
+  "tests/unit/test_upload_policy.py",
+]
+
+[[tool.mypy.overrides]]
+module = ["aiogram.*", "alembic.*", "pdf2image.*", "pytesseract.*", "sqlalchemy.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = [
+  "app.bot.handlers.delete",
+  "app.bot.handlers.edit",
+  "app.bot.handlers.planning",
+  "app.bot.handlers.recipes",
+  "app.bot.handlers.start",
+  "app.bot.handlers.upload",
+  "app.db.database",
+  "app.services.draft_service",
+  "app.services.file_cleanup_service",
+  "app.services.file_storage",
+  "app.services.llm_recipe_parser",
+  "app.services.ocr_executor",
+  "app.services.ocr_service",
+  "app.services.recipe_service",
+  "app.services.upload_policy",
+  "app.utils.process_lock",
+]
+ignore_errors = true
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+addopts = "--strict-config --strict-markers"
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+  "unit: isolated unit tests",
+  "integration: tests using disposable infrastructure",
+  "handlers: Telegram handler boundary tests",
+  "contract: external adapter contract tests",
+  "ocr_tools: tests requiring Tesseract and Poppler",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["app"]
+omit = ["app/db/migrations/versions/*"]
+
+[tool.coverage.report]
+fail_under = 64
+show_missing = true
+skip_covered = true
+exclude_also = [
+  "if TYPE_CHECKING:",
+  "if __name__ == .__main__.:",
+]
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
