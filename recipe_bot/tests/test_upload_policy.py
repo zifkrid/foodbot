@@ -1,7 +1,10 @@
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
+from pdf2image.exceptions import PDFPopplerTimeoutError
 from pydantic import ValidationError
 
 from app.config import Settings
@@ -57,12 +60,55 @@ def test_rejects_image_over_pixel_limit(tmp_path: Path) -> None:
         )
 
 
+def test_rejects_pillow_decompression_bomb_as_upload_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "recipe.jpg"
+    path.write_bytes(b"not-empty")
+    monkeypatch.setattr(
+        "app.services.upload_policy.Image.open",
+        lambda _path: (_ for _ in ()).throw(Image.DecompressionBombError("bomb")),
+    )
+
+    with pytest.raises(UploadRejected, match="corrupt"):
+        validate_download(path, UploadMetadata("recipe.jpg", "image/jpeg"))
+
+
+def test_rejects_pixel_excess_before_image_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "recipe.jpg"
+    path.write_bytes(b"header")
+
+    class OversizedImage:
+        format = "JPEG"
+        size = (21, 20)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def verify(self) -> None:
+            raise AssertionError("verify must not run after the pixel limit is exceeded")
+
+    monkeypatch.setattr("app.services.upload_policy.Image.open", lambda _path: OversizedImage())
+
+    with pytest.raises(UploadRejected, match="pixel"):
+        validate_download(
+            path,
+            UploadMetadata("recipe.jpg", "image/jpeg"),
+            UploadLimits(max_image_pixels=399),
+        )
+
+
 def test_rejects_pdf_over_page_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "recipe.pdf"
     path.write_bytes(b"%PDF-1.7\n")
     monkeypatch.setattr(
         "app.services.upload_policy.pdfinfo_from_path",
-        lambda _path: {"Pages": 4, "Page size": "612 x 792 pts"},
+        lambda _path, **_kwargs: {"Pages": 4, "Page size": "612 x 792 pts"},
     )
 
     with pytest.raises(UploadRejected, match="pages"):
@@ -80,7 +126,7 @@ def test_rejects_pdf_when_page_pixel_geometry_is_unavailable(
     path.write_bytes(b"%PDF-1.7\n")
     monkeypatch.setattr(
         "app.services.upload_policy.pdfinfo_from_path",
-        lambda _path: {"Pages": 1},
+        lambda _path, **_kwargs: {"Pages": 1},
     )
 
     with pytest.raises(UploadRejected, match="pixel"):
@@ -106,6 +152,91 @@ def test_rejects_oversized_later_pdf_page(
             UploadMetadata("recipe.pdf", "application/pdf"),
             UploadLimits(max_image_pixels=1_000_000, pdf_dpi=150),
         )
+
+
+def test_pdf_inspection_receives_remaining_operation_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "recipe.pdf"
+    path.write_bytes(b"%PDF-1.7\n")
+    received: list[float] = []
+
+    def pdfinfo(_path: Path, **kwargs):
+        received.append(kwargs["timeout"])
+        if kwargs.get("first_page") == 2:
+            return {"Pages": 2, "Page 2 size": "100 x 100 pts"}
+        return {"Pages": 2, "Page size": "100 x 100 pts"}
+
+    monkeypatch.setattr("app.services.upload_policy.pdfinfo_from_path", pdfinfo)
+    deadline = time.monotonic() + 1.0
+
+    validate_download(
+        path,
+        UploadMetadata("recipe.pdf", "application/pdf"),
+        deadline=deadline,
+    )
+
+    assert len(received) == 2
+    assert all(0 < timeout <= 1.0 for timeout in received)
+
+
+def test_pdf_inspection_timeout_is_a_controlled_rejection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "recipe.pdf"
+    path.write_bytes(b"%PDF-1.7\n")
+
+    def timed_out(_path: Path, **kwargs):
+        assert 0 < kwargs["timeout"] <= 0.21
+        raise PDFPopplerTimeoutError("late")
+
+    monkeypatch.setattr("app.services.upload_policy.pdfinfo_from_path", timed_out)
+
+    with pytest.raises(UploadRejected, match="deadline"):
+        validate_download(
+            path,
+            UploadMetadata("recipe.pdf", "application/pdf"),
+            deadline=time.monotonic() + 0.2,
+        )
+
+
+def test_pdf_pixel_estimation_rounds_up_conservatively() -> None:
+    from app.services.upload_policy import _estimated_pdf_pixels
+
+    assert _estimated_pdf_pixels("72.1 x 72.1 pts", 72) == 73 * 73
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("declared_size", [None, 1])
+async def test_download_aborts_before_overflow_and_removes_quarantine_file(
+    tmp_path: Path,
+    declared_size: int | None,
+) -> None:
+    writes: list[int] = []
+
+    class Bot:
+        async def get_file(self, _file_id: str):
+            return SimpleNamespace(file_path="remote/file")
+
+        async def download_file(self, _path: str, destination, **_kwargs) -> None:
+            for chunk in (b"123456", b"abcdef", b"must-not-be-read"):
+                writes.append(len(chunk))
+                destination.write(chunk)
+
+    document = SimpleNamespace(
+        file_name="recipe.pdf",
+        mime_type="application/pdf",
+        file_size=declared_size,
+        file_id="id",
+    )
+    message = SimpleNamespace(document=document, photo=None, bot=Bot())
+    storage = FileStorage(tmp_path, max_size_bytes=10)
+
+    with pytest.raises(UploadRejected, match="size"):
+        await storage.save_from_message(message)
+
+    assert writes == [6, 6]
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize(

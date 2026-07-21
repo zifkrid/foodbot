@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import math
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from pdf2image import pdfinfo_from_path
+from pdf2image.exceptions import PDFPopplerTimeoutError
 from PIL import Image, UnidentifiedImageError
 
 
@@ -53,6 +56,8 @@ def validate_download(
     path: Path,
     metadata: UploadMetadata,
     limits: UploadLimits | None = None,
+    *,
+    deadline: float | None = None,
 ) -> ValidatedUpload:
     limits = limits or UploadLimits()
     suffix = Path(metadata.file_name).suffix.lower()
@@ -73,7 +78,8 @@ def validate_download(
         raise UploadRejected("Actual file size exceeds the upload limit.")
 
     if expected_format == "PDF":
-        return _validate_pdf(path, limits, actual_size)
+        operation_deadline = deadline if deadline is not None else time.monotonic() + 30.0
+        return _validate_pdf(path, limits, actual_size, operation_deadline)
     return _validate_image(path, expected_format, expected_mime, limits, actual_size)
 
 
@@ -88,26 +94,35 @@ def _validate_image(
         with Image.open(path) as image:
             actual_format = (image.format or "").upper()
             width, height = image.size
+            pixels = width * height
+            if pixels <= 0 or pixels > limits.max_image_pixels:
+                raise UploadRejected("Image pixel limit exceeded.")
             image.verify()
-    except (OSError, ValueError, UnidentifiedImageError) as exc:
+    except UploadRejected:
+        raise
+    except (Image.DecompressionBombError, OSError, ValueError, UnidentifiedImageError) as exc:
         raise UploadRejected("Downloaded image is corrupt.") from exc
     if actual_format != expected_format:
         raise UploadRejected("File content does not match its extension.")
-    pixels = width * height
-    if pixels <= 0 or pixels > limits.max_image_pixels:
-        raise UploadRejected("Image pixel limit exceeded.")
     return ValidatedUpload(path, expected_mime, actual_size, 1, pixels)
 
 
-def _validate_pdf(path: Path, limits: UploadLimits, actual_size: int) -> ValidatedUpload:
+def _validate_pdf(
+    path: Path,
+    limits: UploadLimits,
+    actual_size: int,
+    deadline: float,
+) -> ValidatedUpload:
     try:
         with path.open("rb") as file:
             if not file.read(5).startswith(b"%PDF-"):
                 raise UploadRejected("Downloaded PDF is corrupt.")
-        info = pdfinfo_from_path(path)
+        info = pdfinfo_from_path(path, timeout=_remaining_timeout(deadline))
         pages = int(info["Pages"])
     except UploadRejected:
         raise
+    except PDFPopplerTimeoutError as exc:
+        raise UploadRejected("Upload operation deadline expired during PDF inspection.") from exc
     except (KeyError, OSError, TypeError, ValueError) as exc:
         raise UploadRejected("Downloaded PDF is corrupt.") from exc
     except Exception as exc:
@@ -116,7 +131,11 @@ def _validate_pdf(path: Path, limits: UploadLimits, actual_size: int) -> Validat
         raise UploadRejected("PDF pages limit exceeded.")
 
     try:
-        max_pixels = _max_pdf_page_pixels(path, info, pages, limits.pdf_dpi)
+        max_pixels = _max_pdf_page_pixels(path, info, pages, limits.pdf_dpi, deadline)
+    except UploadRejected:
+        raise
+    except PDFPopplerTimeoutError as exc:
+        raise UploadRejected("Upload operation deadline expired during PDF inspection.") from exc
     except Exception as exc:
         raise UploadRejected("PDF page pixel geometry cannot be inspected.") from exc
     if max_pixels <= 0 or max_pixels > limits.max_image_pixels:
@@ -132,17 +151,35 @@ def _estimated_pdf_pixels(page_size: object, dpi: int) -> int:
         return 0
     try:
         width_points, height_points = (float(value) for value in match.groups())
-        return int(width_points * dpi / 72) * int(height_points * dpi / 72)
+        return math.ceil(width_points * dpi / 72) * math.ceil(height_points * dpi / 72)
     except (OverflowError, ValueError):
         return 0
 
 
-def _max_pdf_page_pixels(path: Path, info: dict, pages: int, dpi: int) -> int:
+def _max_pdf_page_pixels(
+    path: Path,
+    info: dict,
+    pages: int,
+    dpi: int,
+    deadline: float,
+) -> int:
     max_pixels = _estimated_pdf_pixels(_page_size(info), dpi)
     for page in range(2, pages + 1):
-        page_info = pdfinfo_from_path(path, first_page=page, last_page=page)
+        page_info = pdfinfo_from_path(
+            path,
+            first_page=page,
+            last_page=page,
+            timeout=_remaining_timeout(deadline),
+        )
         max_pixels = max(max_pixels, _estimated_pdf_pixels(_page_size(page_info), dpi))
     return max_pixels
+
+
+def _remaining_timeout(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise UploadRejected("Upload operation deadline expired during PDF inspection.")
+    return remaining
 
 
 def _page_size(info: dict) -> object:

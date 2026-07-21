@@ -1,4 +1,5 @@
 import asyncio
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -100,17 +101,24 @@ async def _process_upload_messages(
                 return
 
             status = await message.answer("Сохраняю файл...")
+            operation_deadline = time.monotonic() + settings.ocr_timeout_seconds
             storage = FileStorage(settings.upload_dir, settings.max_upload_size_bytes)
             file_paths = []
             for upload_message in messages:
                 file_path = await storage.save_from_message(upload_message)
-                await _validate_saved_upload(storage, upload_message, file_path)
+                await _validate_saved_upload(
+                    storage,
+                    upload_message,
+                    file_path,
+                    operation_deadline,
+                )
                 file_paths.append(file_path)
             await status.edit_text("Распознаю рецепт...")
             loop = asyncio.get_running_loop()
+            remaining = max(0.0, operation_deadline - time.monotonic())
             ocr_text = await OCR_EXECUTOR.extract(
                 file_paths,
-                deadline=loop.time() + settings.ocr_timeout_seconds,
+                deadline=loop.time() + remaining,
             )
             parser_warning = None
 
@@ -173,8 +181,21 @@ async def _process_upload_messages(
         await message.answer(f"Не удалось сохранить рецепт: {exc}", reply_markup=main_menu_keyboard())
 
 
-async def _validate_saved_upload(storage: FileStorage, message: Message, path: Path):
+async def _validate_saved_upload(
+    storage: FileStorage,
+    message: Message,
+    path: Path,
+    deadline: float | None = None,
+):
     metadata = storage.metadata_from_message(message)
+    if deadline is not None:
+        return await asyncio.to_thread(
+            validate_download,
+            path,
+            metadata,
+            UPLOAD_LIMITS,
+            deadline=deadline,
+        )
     return await asyncio.to_thread(validate_download, path, metadata, UPLOAD_LIMITS)
 
 

@@ -6,7 +6,8 @@ import pytest
 
 from app.bot.handlers import upload
 from app.bot.keyboards import upload_draft_keyboard
-from app.services.upload_policy import UploadMetadata, ValidatedUpload
+from app.services.ocr_executor import OCRTimeout
+from app.services.upload_policy import UploadMetadata, UploadRejected, ValidatedUpload
 
 
 class _SessionContext(AbstractAsyncContextManager):
@@ -87,23 +88,93 @@ async def test_saved_download_is_validated_with_telegram_metadata(
     metadata = UploadMetadata("recipe.pdf", "application/pdf", 123)
     path = type("Path", (), {})()
     storage = SimpleNamespace(metadata_from_message=lambda _message: metadata)
-    captured: list[tuple[object, UploadMetadata, object]] = []
+    captured: list[tuple[object, UploadMetadata, object, float]] = []
     validation_threads: list[int] = []
     event_loop_thread = threading.get_ident()
     limits = object()
 
-    def validate(actual_path, actual_metadata, actual_limits):
+    def validate(actual_path, actual_metadata, actual_limits, *, deadline):
         validation_threads.append(threading.get_ident())
-        captured.append((actual_path, actual_metadata, actual_limits))
+        captured.append((actual_path, actual_metadata, actual_limits, deadline))
         return ValidatedUpload(actual_path, "application/pdf", 123, 1, 0)
 
     monkeypatch.setattr(upload, "validate_download", validate)
     monkeypatch.setattr(upload, "UPLOAD_LIMITS", limits)
 
-    await upload._validate_saved_upload(storage, object(), path)
+    await upload._validate_saved_upload(storage, object(), path, deadline=123.5)
 
-    assert captured == [(path, metadata, limits)]
+    assert captured == [(path, metadata, limits, 123.5)]
     assert validation_threads != [event_loop_thread]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [UploadRejected("bad upload"), OCRTimeout("late")])
+async def test_upload_failure_preserves_existing_draft_state(
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception,
+) -> None:
+    active_data = {
+        "draft_id": "existing_draft",
+        "parsed_recipe": {"title": "Existing", "ingredients": [], "steps": []},
+        "draft_message_chat_id": 17,
+        "draft_message_id": 29,
+    }
+    state = _State(dict(active_data))
+
+    class Status:
+        chat = SimpleNamespace(id=1)
+        message_id = 2
+
+        async def edit_text(self, *_args, **_kwargs) -> None:
+            return None
+
+    class UploadMessage(_Message):
+        caption = ""
+
+        async def answer(self, text: str, **kwargs):
+            self.answers.append(text)
+            return Status()
+
+    class RecipeService:
+        def __init__(self, _session) -> None:
+            pass
+
+        async def category_from_caption(self, _caption: str):
+            return SimpleNamespace(id=1, title="Dinner")
+
+    class Storage:
+        def __init__(self, *_args) -> None:
+            pass
+
+        async def save_from_message(self, _message):
+            return SimpleNamespace(suffix=".jpg")
+
+    class Executor:
+        async def extract(self, _paths, deadline):
+            if isinstance(failure, OCRTimeout):
+                raise failure
+            return "text"
+
+    class DraftServiceMustNotRun:
+        def __init__(self, _session) -> None:
+            raise AssertionError("draft service must not be entered on upload/OCR failure")
+
+    async def validate(*_args, **_kwargs):
+        if isinstance(failure, UploadRejected):
+            raise failure
+        return None
+
+    monkeypatch.setattr(upload, "session_maker", lambda: _SessionContext())
+    monkeypatch.setattr(upload, "RecipeService", RecipeService)
+    monkeypatch.setattr(upload, "FileStorage", Storage)
+    monkeypatch.setattr(upload, "_validate_saved_upload", validate)
+    monkeypatch.setattr(upload, "OCR_EXECUTOR", Executor())
+    monkeypatch.setattr(upload, "DraftService", DraftServiceMustNotRun)
+
+    await upload._process_upload_messages([UploadMessage()], "", state, 3, 7)
+
+    assert state.data == active_data
+    assert state.current_state == "reviewing-draft-b"
 
 
 @pytest.mark.asyncio

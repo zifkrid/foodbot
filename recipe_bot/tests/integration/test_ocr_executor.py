@@ -1,4 +1,6 @@
 import asyncio
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -20,6 +22,24 @@ def _oversized_text(_paths: list[Path]) -> str:
 def _late_marker(paths: list[Path]) -> str:
     time.sleep(0.35)
     paths[0].write_text("worker survived", encoding="utf-8")
+    return "late"
+
+
+def _grandchild_late_marker(paths: list[Path]) -> str:
+    marker, ready = paths
+    subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import pathlib,time; "
+                f"pathlib.Path({str(ready)!r}).write_text('ready', encoding='utf-8'); "
+                "time.sleep(1.5); "
+                f"pathlib.Path({str(marker)!r}).write_text('grandchild survived', encoding='utf-8')"
+            ),
+        ]
+    )
+    time.sleep(3)
     return "late"
 
 
@@ -58,6 +78,21 @@ async def test_timeout_terminates_native_worker(tmp_path: Path) -> None:
         await executor.extract([marker], deadline=loop.time() + 0.08)
 
     await asyncio.sleep(0.45)
+    assert not marker.exists()
+
+
+@pytest.mark.asyncio
+async def test_timeout_terminates_worker_process_tree(tmp_path: Path) -> None:
+    marker = tmp_path / "grandchild-late.txt"
+    ready = tmp_path / "grandchild-ready.txt"
+    executor = OCRExecutor(max_workers=1, worker=_grandchild_late_marker)
+    loop = asyncio.get_running_loop()
+
+    with pytest.raises(OCRTimeout):
+        await executor.extract([marker, ready], deadline=loop.time() + 1.0)
+
+    assert ready.exists(), "test setup failed: grandchild did not start before timeout"
+    await asyncio.sleep(1.2)
     assert not marker.exists()
 
 

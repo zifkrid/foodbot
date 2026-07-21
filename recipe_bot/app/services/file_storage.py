@@ -1,9 +1,11 @@
+import os
+from io import BufferedWriter
 from pathlib import Path
 from uuid import uuid4
 
 from aiogram.types import Message
 
-from app.services.upload_policy import UploadMetadata
+from app.services.upload_policy import UploadMetadata, UploadRejected
 
 
 SUPPORTED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".pdf"}
@@ -11,6 +13,27 @@ SUPPORTED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".pdf"}
 
 class UnsupportedFileTypeError(ValueError):
     pass
+
+
+class _BoundedWriter:
+    def __init__(self, destination: BufferedWriter, max_bytes: int) -> None:
+        self._destination = destination
+        self._max_bytes = max_bytes
+        self.bytes_written = 0
+
+    def write(self, chunk: bytes) -> int:
+        next_size = self.bytes_written + len(chunk)
+        if next_size > self._max_bytes:
+            raise UploadRejected("Actual file size exceeds the upload limit.")
+        written = self._destination.write(chunk)
+        self.bytes_written += written
+        return written
+
+    def flush(self) -> None:
+        self._destination.flush()
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        return self._destination.seek(offset, whence)
 
 
 class FileStorage:
@@ -55,5 +78,17 @@ class FileStorage:
             raise UnsupportedFileTypeError("")
 
         path = self.upload_dir / f"{uuid4().hex}{suffix}"
-        await message.bot.download_file(file.file_path, destination=path)
-        return path
+        quarantine = path.with_name(f".{path.name}.part")
+        try:
+            with quarantine.open("xb") as destination:
+                bounded = _BoundedWriter(destination, self.max_size_bytes)
+                await message.bot.download_file(
+                    file.file_path,
+                    destination=bounded,
+                    seek=False,
+                )
+            os.replace(quarantine, path)
+            return path
+        except BaseException:
+            quarantine.unlink(missing_ok=True)
+            raise
