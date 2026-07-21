@@ -27,14 +27,22 @@ async def main() -> None:
     await dp.start_polling(bot)
 
 
-if __name__ == "__main__":
+def run(lock_path: Path = Path("data/bot.lock")) -> None:
     import asyncio
+
+    lock = ProcessLock(lock_path)
+    lock.acquire()
+    try:
+        asyncio.run(main())
+    finally:
+        lock.release()
+
+
+if __name__ == "__main__":
     import sys
 
-    lock = ProcessLock(Path("data/bot.lock"))
     try:
-        lock.acquire()
-        asyncio.run(main())
+        run()
     except ProcessLockError as exc:
         print(exc, file=sys.stderr)
         raise SystemExit(1) from exc
