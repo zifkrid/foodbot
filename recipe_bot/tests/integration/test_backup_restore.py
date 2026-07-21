@@ -201,6 +201,8 @@ async def test_backup_command_creates_verified_backup_for_owner(
     reply = message.answer.await_args.args[0]
     assert "integrity_check=ok" in reply
     assert "foreign_key_violations=0" in reply
+    assert str(backups[0]) not in reply
+    assert backups[0].name not in reply
 
 
 @pytest.mark.asyncio

@@ -81,7 +81,7 @@ async def backup_command(message: Message) -> None:
         return
 
     await message.answer(
-        f"Проверенная резервная копия создана: {result.destination}\n"
+        "Проверенная резервная копия создана.\n"
         f"integrity_check={result.integrity_check}; "
         f"foreign_key_violations={result.foreign_key_violations}",
         reply_markup=main_menu_keyboard(),

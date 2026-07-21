@@ -148,16 +148,50 @@ def report_failure(
 
 
 async def _send_failure(event: Any, text: str) -> None:
+    callback = getattr(event, "callback_query", None)
+    if callback is not None:
+        callback_answer = getattr(callback, "answer", None)
+        if callback_answer is None:
+            raise RuntimeError("Callback response is unavailable.")
+        message = getattr(callback, "message", None)
+        message_answer = getattr(message, "answer", None)
+        if message_answer is None:
+            await callback_answer(_bounded_callback_text(text), show_alert=True)
+            return
+        try:
+            await message_answer(text)
+        except Exception as exc:
+            record_protected_failure(
+                correlation_id=current_correlation_id(),
+                error_code="telegram_failure",
+                exc=exc,
+            )
+            await callback_answer(_bounded_callback_text(text), show_alert=True)
+            return
+        await callback_answer()
+        return
+
     target = event
     if getattr(event, "message", None) is not None:
         target = event.message
-    elif getattr(event, "callback_query", None) is not None:
-        target = event.callback_query.message or event.callback_query
     elif getattr(event, "edited_message", None) is not None:
         target = event.edited_message
     answer = getattr(target, "answer", None)
-    if answer is not None:
-        await answer(text)
+    if answer is None:
+        raise RuntimeError("Failure response is unavailable.")
+    await answer(text)
+
+
+def _bounded_callback_text(text: str) -> str:
+    if len(text) <= 200:
+        return text
+    marker = "\nКод обращения:"
+    marker_at = text.rfind(marker)
+    if marker_at >= 0:
+        reference = text[marker_at:]
+        prefix_length = max(0, 199 - len(reference))
+        return f"{text[:prefix_length]}…{reference}"
+    return f"{text[:199]}…"
 
 
 class OperationalMiddleware:
