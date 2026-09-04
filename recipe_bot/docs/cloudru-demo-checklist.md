@@ -3,7 +3,9 @@
 ## До встречи
 
 - [ ] Бюджет/лимит Cloud.ru настроен.
-- [ ] Bastion доступен по SSH только с вашего `/32`.
+- [ ] У bastion извне открыт только TCP `22`; password/root login выключены, key-only вход и UFW rate limiting проверены.
+- [ ] Для каждого рабочего устройства используется отдельный публичный SSH-ключ; потерянные ключи удалены.
+- [ ] После hardening выполнены `sshd -t` и успешный вход во второй SSH-сессии.
 - [ ] `terraform validate` и `terraform plan` успешны.
 - [ ] State скопирован в versioned backup bucket.
 - [ ] `scripts/preflight.sh` прошел Telegram, PostgreSQL, S3 и LLM.
@@ -29,7 +31,7 @@
 - Long polling устраняет входящий webhook/балансировщик, но зависит от стабильного egress к Telegram.
 - S3 хранит originals, PostgreSQL — структуру и `s3://` reference; временные OCR-файлы удаляются.
 - Runtime credentials создаются после apply, поэтому Terraform state не содержит bot/LLM/DB/S3 secrets.
-- Отдельный bastion делает процесс независимым от ноутбука, но требует patching, backup state и строгого SSH ACL.
+- Отдельный bastion делает процесс независимым от ноутбука, но публичный SSH из любых сетей требует key-only auth, rate limiting, patching, контроля ключей и backup state.
 
 ## Демонстрация отказоустойчивости приложения
 

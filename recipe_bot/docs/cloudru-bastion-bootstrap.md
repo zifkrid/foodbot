@@ -9,7 +9,8 @@
 1. VPC `foodbot-bootstrap-vpc`.
 2. Маршрутизируемую подсеть `foodbot-admin-subnet`, например `10.10.0.0/24`.
 3. Security group `foodbot-bastion-sg`:
-   - ingress TCP `22` только с вашего текущего публичного адреса `/32`;
+   - ingress TCP `22` из `0.0.0.0/0`, так как оператор подключается из разных сетей;
+   - не добавляйте `::/0`, если у bastion нет публичного IPv6; если IPv6 нужен, примените к нему те же SSH-ограничения;
    - egress TCP `1-65535` в `0.0.0.0/0`;
    - egress UDP `53` и `123`.
 4. VM `foodbot-bastion`, Ubuntu 24.04, минимальный flavor, диск 10–20 ГБ, интерфейс в admin subnet и отдельный public IP.
@@ -27,10 +28,63 @@
 
 ## 2. Подготовьте SSH
 
-Загрузите публичный ключ в bastion и проверьте вход:
+Создайте отдельный Ed25519-ключ с парольной фразой на каждом рабочем устройстве. Не копируйте один приватный ключ между устройствами:
 
 ```bash
-ssh deploy@BASTION_PUBLIC_IP
+ssh-keygen -t ed25519 -a 64 -f ~/.ssh/foodbot_cloudru
+```
+
+Добавьте публичные ключи в `~deploy/.ssh/authorized_keys`, загрузите один из них при создании VM и проверьте вход:
+
+```bash
+ssh -i ~/.ssh/foodbot_cloudru deploy@BASTION_PUBLIC_IP
+```
+
+Убедитесь, что пользователь `deploy` существует. Не закрывая текущую SSH-сессию, создайте конфигурацию, которая обрабатывается раньше cloud-init drop-in:
+
+```bash
+sudo install -d -m 0755 /etc/ssh/sshd_config.d
+sudo tee /etc/ssh/sshd_config.d/00-foodbot-hardening.conf >/dev/null <<'EOF'
+PubkeyAuthentication yes
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+AllowUsers deploy
+MaxAuthTries 3
+LoginGraceTime 30
+X11Forwarding no
+AllowAgentForwarding no
+PermitTunnel no
+GatewayPorts no
+EOF
+
+sudo sshd -t
+sudo systemctl reload ssh.service
+```
+
+Если `sshd -t` вернул ошибку, не перезагружайте SSH и исправьте конфигурацию из текущей сессии. После успешного reload откройте второй терминал и повторите вход по ключу. Первую сессию закрывайте только после успешной проверки второго подключения.
+
+Ограничьте частоту новых SSH-подключений локальным firewall. Правило добавляется до включения UFW, чтобы не потерять доступ:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y ufw unattended-upgrades
+sudo tee /etc/apt/apt.conf.d/20auto-upgrades >/dev/null <<'EOF'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+EOF
+sudo ufw default deny incoming
+sudo ufw default allow outgoing
+sudo ufw limit 22/tcp
+sudo ufw --force enable
+sudo ufw status verbose
+```
+
+Public SSH будет регулярно сканироваться. Это ожидаемо: безопасность обеспечивается ключами, запретом паролей/root, минимальным числом открытых портов, rate limiting и обновлениями ОС. Периодически проверяйте попытки входа:
+
+```bash
+sudo journalctl -u ssh.service --since '24 hours ago'
 ```
 
 После появления app VM можно добавить на рабочем ПК `~/.ssh/config`:
@@ -39,14 +93,18 @@ ssh deploy@BASTION_PUBLIC_IP
 Host foodbot-bastion
   HostName BASTION_PUBLIC_IP
   User deploy
-  IdentityFile ~/.ssh/id_ed25519
+  IdentityFile ~/.ssh/foodbot_cloudru
+  IdentitiesOnly yes
 
 Host foodbot-app
   HostName APP_PRIVATE_IP
   User deploy
-  IdentityFile ~/.ssh/id_ed25519
+  IdentityFile ~/.ssh/foodbot_cloudru
+  IdentitiesOnly yes
   ProxyJump foodbot-bastion
 ```
+
+`ProxyJump` не требует agent forwarding: клиент устанавливает SSH-соединение с app VM через bastion, а приватный ключ остается на рабочем устройстве. При первом подключении сверяйте fingerprint host key с данными из консоли Cloud.ru.
 
 Репозиторий, Terraform и state останутся на bastion; рабочий ПК нужен только как SSH-терминал.
 
@@ -118,7 +176,9 @@ git switch codex/cloudru-deployment
 
 ## 6. Правила эксплуатации bastion
 
-- Обновляйте ОС и закрывайте SSH всем адресам, кроме `/32` администратора.
+- Оставляйте извне открытым только TCP `22`; не публикуйте Terraform, Docker API, PostgreSQL или служебные порты.
+- Поддерживайте key-only SSH, UFW rate limiting и автоматические security updates; после изменений повторяйте `sshd -t` и вход второй сессией.
+- Используйте отдельный публичный ключ для каждого устройства и немедленно удаляйте потерянные ключи из `authorized_keys`.
 - Не запускайте бот на bastion.
 - Не храните `.env` приложения вместе с Terraform state.
 - После каждого `apply` и перед/после `destroy` запускайте `scripts/backup-terraform-state.sh`.

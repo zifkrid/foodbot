@@ -5,7 +5,7 @@
 Для демонстрационного pet-проекта используется небольшой, но реалистичный контур:
 
 ```text
-Инженер → public IP bastion → SSH ProxyJump → private FoodBot VM
+Инженер из любой сети → public IP bastion:22 → SSH ProxyJump → private FoodBot VM
                                               ├─ Telegram Bot API через SNAT
                                               ├─ API LLM-посредника через SNAT
                                               ├─ Managed PostgreSQL по private IP
@@ -71,6 +71,7 @@ curl --fail --silent --show-error \
 | Случайная публикация исходных файлов | Низкая / высокое | Бакет private по умолчанию, без public ACL/policy |
 | Drift из-за правок Terraform-ресурсов в UI | Средняя / среднее | После перехода на IaC app-слой меняется только Terraform |
 | Секреты попадут в Git/cloud-init/state | Низкая / критическое | Runtime credentials создаются после apply и хранятся только в `.env` на VM |
+| Public SSH bastion доступен из любых IPv4-сетей | Средняя / высокое | Только Ed25519 public keys, password/root login выключены, `AllowUsers deploy`, UFW rate limiting, отдельный ключ на устройство, patching и проверка логов |
 
 ## Официальные источники
 
