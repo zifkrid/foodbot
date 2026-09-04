@@ -13,7 +13,8 @@ The result prioritizes reproducibility, security boundaries, and a demonstrable 
 
 The first version includes:
 
-- one Ubuntu virtual machine running FoodBot with Docker Compose;
+- one persistent Ubuntu bastion virtual machine used as the administration and Terraform host;
+- one private Ubuntu virtual machine running FoodBot with Docker Compose;
 - one Managed PostgreSQL cluster in the same private subnet as the VM;
 - one private Object Storage bucket using the S3 API;
 - a local/S3 storage abstraction in the application;
@@ -31,19 +32,29 @@ Telegram Bot API
        ^
        | outbound HTTPS
        |
-Cloud.ru Evolution VM
+Administrator workstation
+       |
+       | SSH
+       v
+Persistent bastion VM (public IP, Terraform CLI and local state)
+       |
+       | SSH ProxyJump
+       v
+Private Cloud.ru Evolution application VM
   Docker Compose
   +-- FoodBot (aiogram long polling)
   +-- Tesseract and Poppler
        |
        +-- private network --> Managed PostgreSQL
        |
-       +-- HTTPS -----------> Object Storage (S3)
+       +-- SNAT + HTTPS ----> Object Storage (S3)
        |
-       +-- HTTPS -----------> OpenAI-compatible LLM intermediary
+       +-- SNAT + HTTPS ----> Telegram and OpenAI-compatible LLM intermediary
 ```
 
-The bot uses Telegram long polling, so it does not require ports 80 or 443 to be open for inbound traffic. The VM receives a public IP for administration and outbound connectivity. Its security group permits inbound SSH only from a configurable trusted CIDR and permits outbound traffic required for DNS, package installation, Telegram, Object Storage, and the LLM intermediary.
+The bot uses Telegram long polling, so it does not require ports 80 or 443 to be open for inbound traffic. Only the bastion receives a public IP. Its security group permits inbound SSH from a configurable trusted CIDR. The application VM has only a private IP, accepts SSH only through the bastion, and uses a managed SNAT gateway for DNS, package installation, Telegram, Object Storage, and the LLM intermediary.
+
+The bastion, its administrative subnet, the shared VPC, and a separate versioned state-backup bucket form a persistent bootstrap layer. They are created manually once and are not included in the FoodBot Terraform state or `terraform destroy`. Terraform runs on the bastion, keeps its active state on the protected bastion disk, and backs state up to the bootstrap bucket after every successful plan-changing command. The FoodBot stack consumes the existing VPC ID and bastion private address as inputs.
 
 Managed PostgreSQL is not exposed to the public internet. The VM and database are created in the same Cloud.ru project, availability zone, VPC, and private subnet. Application access uses an async PostgreSQL connection string.
 
@@ -109,16 +120,17 @@ The bot must never fail an upload solely because the LLM is unavailable. It reco
 The manual guide creates resources in dependency order:
 
 1. project and availability-zone prerequisites;
-2. VPC/private subnet and security group;
-3. a minimal VM with public IP and SSH key;
-4. Telegram API preflight from the VM;
-5. Managed PostgreSQL in the same private subnet;
-6. private Object Storage bucket and restricted access key;
-7. Docker and application checkout;
-8. runtime `.env` assembled on the VM;
-9. PostgreSQL, S3, and intermediary API preflight checks;
-10. migrations, container startup, and end-to-end Telegram smoke test;
-11. ordered teardown with checks for billable leftovers.
+2. persistent VPC, administrative subnet, bastion VM, and state-backup bucket;
+3. private application subnet, SNAT gateway, and application security group;
+4. a private FoodBot VM reached through SSH ProxyJump;
+5. Telegram API preflight from the application VM;
+6. Managed PostgreSQL in the same private application subnet;
+7. private Object Storage bucket and restricted access key;
+8. Docker and application checkout;
+9. runtime `.env` assembled on the application VM through the bastion;
+10. PostgreSQL, S3, and intermediary API preflight checks;
+11. migrations, container startup, and end-to-end Telegram smoke test;
+12. ordered teardown of the FoodBot layer while preserving the bootstrap layer.
 
 The Telegram preflight runs before creating Managed PostgreSQL so the user can stop early if the primary external dependency is unavailable.
 
@@ -126,24 +138,25 @@ The Telegram preflight runs before creating Managed PostgreSQL so the user can s
 
 Terraform creates the same infrastructure:
 
-- Cloud.ru subnet/VPC attachment as supported by the Evolution provider;
+- application subnet in an existing bootstrap VPC;
+- managed SNAT gateway for private application egress;
 - security group and rules;
-- VM disk, network interface, public IP, and VM;
+- VM disk, private network interface, and VM without a public IP;
 - Managed PostgreSQL cluster with automatic backups;
-- S3 bucket through the AWS provider configured for the Cloud.ru S3 endpoint;
+- S3 bucket through the native `cloudru_evolution_obs_bucket` resource;
 - cloud-init that creates a non-root deploy user, installs Docker, and prepares `/opt/foodbot` without embedding secrets.
 
-Account-specific catalog values are explicit input variables: project ID, zone ID/name, VM image ID, VM flavor/specification, PostgreSQL specification ID, SSH public key, trusted SSH CIDR, repository URL, and deployment branch.
+Account-specific values are explicit input variables: project ID, zone ID/name, bootstrap VPC ID, bastion private IP, VM image ID, VM flavor/specification, PostgreSQL specification ID, SSH public key, repository URL, and deployment branch.
 
 Cloud.ru API credentials and S3 credentials are supplied via provider environment variables. Telegram and LLM secrets are copied to a root-readable `.env` file after `terraform apply`; they do not enter Terraform configuration, plan output, cloud-init, or state.
 
-Terraform outputs include the VM public IP, private subnet ID, PostgreSQL connection coordinates that are safe to display, S3 bucket name, and exact next-step commands. Passwords and secret keys are never outputs.
+Terraform outputs include the private VM IP, SSH ProxyJump command, private subnet ID, PostgreSQL connection coordinates that are safe to display, S3 bucket name, and exact next-step commands. Passwords and secret keys are never outputs.
 
-The guide includes `terraform fmt`, `init`, `validate`, `plan`, `apply`, and `destroy`, followed by a manual inventory check for disks, public IPs, database backups, and bucket contents that may prevent or outlive deletion.
+The guide runs `terraform fmt`, `init`, `validate`, `plan`, `apply`, state backup, and `destroy` on the bastion. Teardown is followed by an inventory check for disks, SNAT/public IP resources, database backups, and bucket contents that may prevent or outlive deletion. It explicitly preserves the bastion, bootstrap VPC/admin subnet, and state-backup bucket.
 
 ## Telegram API availability risk
 
-Cloud.ru Evolution permits outbound internet access when the VM has a public IP or SNAT and the security group allows egress. This does not guarantee reachability of Telegram from Russian infrastructure. Regulatory or network-level restrictions may make `api.telegram.org` slow, intermittently reachable, or unavailable, especially for media transfers.
+Cloud.ru Evolution permits outbound internet access when the private application VM uses SNAT and its security group allows egress. This does not guarantee reachability of Telegram from Russian infrastructure. Regulatory or network-level restrictions may make `api.telegram.org` slow, intermittently reachable, or unavailable, especially for media transfers.
 
 Both deployment paths therefore include an explicit gate from the actual VM:
 
