@@ -1,6 +1,7 @@
 aiogram>=3.6,<4.0
 SQLAlchemy>=2.0,<3.0
 aiosqlite>=0.19
+asyncpg>=0.29,<1.0
 alembic>=1.13
 pytesseract>=0.3
 Pillow>=10.0

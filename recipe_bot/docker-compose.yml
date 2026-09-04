@@ -3,8 +3,15 @@ services:
     build: .
     env_file:
       - .env
+    command: ["/app/scripts/start.sh"]
     volumes:
       - ./data:/app/data
-      - ./uploads:/app/uploads
-      - ./backups:/app/backups
+    tmpfs:
+      - /app/uploads:size=256m,mode=1777
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 45s
     restart: unless-stopped

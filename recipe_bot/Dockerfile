@@ -14,4 +14,6 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
-CMD ["python", "-m", "app.main"]
+RUN chmod +x /app/scripts/*.sh
+
+CMD ["/app/scripts/start.sh"]
