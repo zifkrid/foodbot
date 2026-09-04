@@ -1,5 +1,17 @@
 # Family Recipe Telegram Bot
 
+## Cloud.ru Evolution deployment
+
+Ветка `codex/cloudru-deployment` содержит demo-ready контур с private VM, постоянным bastion, Managed PostgreSQL, native Object Storage, SNAT и гибридным OCR/LLM parser:
+
+- [Возможности платформы, архитектура и риски](docs/cloudru-platform.md)
+- [Одноразовая подготовка постоянного bastion](docs/cloudru-bastion-bootstrap.md)
+- [Полностью ручное развертывание](docs/cloudru-manual-deployment.md)
+- [Полный Terraform-контур и развертывание с bastion](docs/cloudru-terraform-deployment.md)
+- [Чек-лист демонстрации на собеседовании](docs/cloudru-demo-checklist.md)
+
+Рекомендуемый порядок: создать bootstrap/bastion → развернуть app-слой вручную → удалить только app-слой → повторить развертывание Terraform. Проверка `getMe` с реальной app VM обязательна: доступность Telegram API с российского egress не гарантируется и обход ограничений в этот контур не входит.
+
 ## Security and runtime files
 
 Keep runtime secrets and data outside version control. From this project directory,
