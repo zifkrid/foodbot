@@ -26,6 +26,11 @@ class FakeS3Client:
         self.uploads.append((Path(filename).read_bytes(), bucket, key))
 
 
+class FailingS3Client:
+    def upload_file(self, filename: str, bucket: str, key: str) -> None:
+        raise ConnectionError("S3 unavailable")
+
+
 def photo_message(payload: bytes = b"image-bytes"):
     photo = SimpleNamespace(file_id="photo-id", file_size=len(payload))
     return SimpleNamespace(document=None, photo=[photo], bot=FakeBot(payload))
@@ -62,6 +67,22 @@ async def test_s3_storage_uploads_private_object_and_returns_uri(tmp_path: Path)
     assert key.endswith(".jpg")
     assert stored.source_uri == f"s3://foodbot-demo/{key}"
     assert stored.temporary is True
+
+
+@pytest.mark.asyncio
+async def test_s3_storage_removes_staged_file_when_upload_fails(tmp_path: Path) -> None:
+    storage = file_storage.S3FileStorage(
+        temp_dir=tmp_path,
+        max_size_bytes=1024,
+        bucket="foodbot-demo",
+        object_prefix="recipes",
+        client=FailingS3Client(),
+    )
+
+    with pytest.raises(ConnectionError, match="S3 unavailable"):
+        await storage.save_from_message(photo_message())
+
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_storage_factory_selects_s3_backend(tmp_path: Path) -> None:

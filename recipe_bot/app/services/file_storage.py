@@ -80,7 +80,11 @@ class S3FileStorage:
         date_path = datetime.now(UTC).strftime("%Y/%m")
         key_parts = [part for part in (self.object_prefix, date_path, path.name) if part]
         key = "/".join(key_parts)
-        await asyncio.to_thread(self.client.upload_file, str(path), self.bucket, key)
+        try:
+            await asyncio.to_thread(self.client.upload_file, str(path), self.bucket, key)
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
         return StoredFile(
             local_path=path,
             source_uri=f"s3://{self.bucket}/{key}",
