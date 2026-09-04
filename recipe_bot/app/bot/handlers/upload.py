@@ -1,7 +1,5 @@
 import asyncio
 from dataclasses import dataclass, field
-from pathlib import Path
-
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery
@@ -11,7 +9,13 @@ from app.bot.keyboards import main_menu_keyboard, upload_draft_keyboard
 from app.bot.states import UploadStates
 from app.config import settings
 from app.db.database import session_maker
-from app.services.file_storage import FileStorage, UnsupportedFileTypeError
+from app.services.file_storage import (
+    StoredFile,
+    UnsupportedFileTypeError,
+    cleanup_stored_files,
+    create_file_storage,
+)
+from app.services.hybrid_recipe_parser import HybridRecipeParser
 from app.services.llm_recipe_parser import LLMRecipeParser
 from app.services.ocr_service import OCRService
 from app.services.recipe_parser import RecipeParser
@@ -74,6 +78,7 @@ async def _process_upload_messages(
     db_user_id: int,
 ) -> None:
     message = messages[0]
+    stored_files: list[StoredFile] = []
     try:
         async with session_maker() as session:
             service = RecipeService(session)
@@ -86,30 +91,27 @@ async def _process_upload_messages(
                 return
 
             status = await message.answer("Сохраняю файл...")
-            storage = FileStorage(settings.upload_dir, settings.max_upload_size_bytes)
-            file_paths = []
+            storage = create_file_storage(settings)
             for upload_message in messages:
-                file_paths.append(await storage.save_from_message(upload_message))
+                stored_files.append(await storage.save_from_message(upload_message))
             await status.edit_text("Распознаю рецепт...")
-            ocr_text = OCRService().extract_texts(file_paths)
-            parser_warning = None
+            ocr_text = OCRService().extract_texts([item.local_path for item in stored_files])
 
             await status.edit_text("Разбираю ингредиенты и шаги...")
-            if settings.use_llm_parser:
-                try:
-                    parsed = await LLMRecipeParser().parse(ocr_text)
-                except Exception as exc:
-                    parsed = RecipeParser().parse(ocr_text)
-                    parser_warning = f"\n\nLLM-парсер недоступен, использован локальный parser: {exc}"
-            else:
-                parsed = RecipeParser().parse(ocr_text)
+            outcome = await HybridRecipeParser(
+                local=RecipeParser(),
+                llm=LLMRecipeParser(),
+                enabled=settings.use_llm_parser,
+            ).parse(ocr_text)
+            parsed = outcome.recipe
+            parser_warning = f"\n\n{outcome.warning}" if outcome.warning else None
 
             await status.edit_text("Готовлю черновик...")
             await state.set_state(UploadStates.reviewing_draft)
             await state.update_data(
                 category_id=category.id,
                 parsed_recipe=service.parsed_recipe_to_data(parsed),
-                source_file_path=_format_source_file_paths(file_paths),
+                source_file_path=_format_source_file_paths(stored_files),
                 ocr_text=ocr_text,
                 parser_warning=parser_warning,
                 db_user_id=db_user_id,
@@ -121,10 +123,12 @@ async def _process_upload_messages(
         await message.answer("Поддерживаются только файлы .jpg, .jpeg, .png и .pdf.", reply_markup=main_menu_keyboard())
     except ValueError as exc:
         await message.answer(f"Не удалось сохранить рецепт: {exc}", reply_markup=main_menu_keyboard())
+    finally:
+        cleanup_stored_files(stored_files)
 
 
-def _format_source_file_paths(paths: list[Path]) -> str:
-    return "\n".join(str(path) for path in paths)
+def _format_source_file_paths(files: list[StoredFile]) -> str:
+    return "\n".join(item.source_uri for item in files)
 
 
 @router.callback_query(UploadStates.reviewing_draft, F.data == "upload:save")

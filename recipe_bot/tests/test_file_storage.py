@@ -78,3 +78,20 @@ def test_storage_factory_selects_s3_backend(tmp_path: Path) -> None:
     storage = file_storage.create_file_storage(settings, client=FakeS3Client())
 
     assert isinstance(storage, file_storage.S3FileStorage)
+
+
+def test_cleanup_removes_only_temporary_files(tmp_path: Path) -> None:
+    temporary = tmp_path / "temporary.jpg"
+    persistent = tmp_path / "persistent.jpg"
+    temporary.write_bytes(b"temp")
+    persistent.write_bytes(b"keep")
+
+    file_storage.cleanup_stored_files(
+        [
+            file_storage.StoredFile(temporary, "s3://bucket/temporary.jpg", True),
+            file_storage.StoredFile(persistent, str(persistent), False),
+        ]
+    )
+
+    assert not temporary.exists()
+    assert persistent.read_bytes() == b"keep"

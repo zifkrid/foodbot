@@ -113,5 +113,11 @@ def create_file_storage(config: "Settings", client: Any | None = None) -> LocalF
     )
 
 
+def cleanup_stored_files(files: list[StoredFile]) -> None:
+    for stored_file in files:
+        if stored_file.temporary:
+            stored_file.local_path.unlink(missing_ok=True)
+
+
 # Backward-compatible name for callers that still explicitly request local storage.
 FileStorage = LocalFileStorage

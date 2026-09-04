@@ -1,3 +1,5 @@
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 from app.config import settings
@@ -21,21 +23,42 @@ class LLMRecipe(BaseModel):
 
 
 class LLMRecipeParser:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        client: Any | None = None,
+        model: str | None = None,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        timeout_seconds: float | None = None,
+    ) -> None:
         self.normalizer = IngredientNormalizer()
+        self.model = model or settings.openai_model
 
-    async def parse(self, ocr_text: str) -> ParsedRecipe:
-        if not settings.openai_api_key:
-            raise ValueError("OPENAI_API_KEY is empty.")
+        if client is not None:
+            self.client = client
+            return
+
+        resolved_api_key = api_key if api_key is not None else settings.openai_api_key
+        if not resolved_api_key:
+            self.client = None
+            return
 
         from openai import AsyncOpenAI
 
-        client_kwargs = {"api_key": settings.openai_api_key}
-        if settings.openai_base_url:
-            client_kwargs["base_url"] = settings.openai_base_url
-        client = AsyncOpenAI(**client_kwargs)
-        response = await client.responses.parse(
-            model=settings.openai_model,
+        client_kwargs: dict[str, Any] = {
+            "api_key": resolved_api_key,
+            "timeout": timeout_seconds or settings.openai_timeout_seconds,
+        }
+        resolved_base_url = base_url if base_url is not None else settings.openai_base_url
+        if resolved_base_url:
+            client_kwargs["base_url"] = resolved_base_url
+        self.client = AsyncOpenAI(**client_kwargs)
+
+    async def parse(self, ocr_text: str) -> ParsedRecipe:
+        if self.client is None:
+            raise ValueError("OPENAI_API_KEY is empty.")
+        response = await self.client.responses.parse(
+            model=self.model,
             input=[
                 {
                     "role": "system",
