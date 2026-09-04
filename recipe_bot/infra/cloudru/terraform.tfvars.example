@@ -1,0 +1,19 @@
+project_id               = "00000000-0000-0000-0000-000000000000"
+object_storage_tenant_id = "00000000-0000-0000-0000-000000000000"
+bootstrap_vpc_id          = "00000000-0000-0000-0000-000000000000"
+zone_name                 = "ru.AZ-1"
+
+app_subnet_cidr          = "10.20.0.0/24"
+bastion_private_ip       = "10.10.0.10"
+bastion_public_host      = "203.0.113.10"
+ssh_public_key           = "ssh-ed25519 REPLACE_WITH_YOUR_PUBLIC_KEY foodbot-bastion"
+app_image_id             = "00000000-0000-0000-0000-000000000000"
+app_flavor_name          = "gen-1-2"
+app_disk_type_name       = "SSD"
+postgresql_version       = "17"
+postgresql_specification_id = "00000000-0000-0000-0000-000000000000"
+s3_bucket_name           = "replace-with-a-globally-unique-foodbot-bucket"
+
+# Keep this empty for a private repository and clone it manually through the bastion.
+repository_url = ""
+repository_ref = "codex/cloudru-deployment"

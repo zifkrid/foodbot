@@ -1,0 +1,36 @@
+#cloud-config
+hostname: ${vm_name}
+manage_etc_hosts: true
+ssh_pwauth: false
+disable_root: true
+
+users:
+  - default
+  - name: deploy
+    gecos: FoodBot deploy user
+    groups: [sudo, docker]
+    shell: /bin/bash
+    sudo: ["ALL=(ALL) NOPASSWD:ALL"]
+    lock_passwd: true
+    ssh_authorized_keys:
+      - ${ssh_public_key}
+
+package_update: true
+package_upgrade: false
+packages:
+  - awscli
+  - ca-certificates
+  - curl
+  - docker.io
+  - docker-compose-v2
+  - git
+  - postgresql-client
+
+runcmd:
+  - [systemctl, enable, --now, docker]
+  - [mkdir, -p, /opt/foodbot]
+  - [chown, "deploy:deploy", /opt/foodbot]
+%{ if repository_url != "" ~}
+  - [sudo, -u, deploy, git, clone, --branch, ${repository_ref}, --single-branch, ${repository_url}, /opt/foodbot/app]
+%{ endif ~}
+  - [touch, /var/lib/foodbot-bootstrap-ready]
