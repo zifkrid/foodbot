@@ -65,6 +65,7 @@ curl --fail --silent --show-error \
 | Риск | Вероятность/влияние | Что сделано |
 | --- | --- | --- |
 | Telegram API недоступен или нестабилен с российского egress | Средняя / критическое | Telegram-first preflight, bounded timeout, блокировка rollout |
+| `releases.hashicorp.com` недоступен с российского egress | Высокая / среднее | Terraform скачивается в браузере на ПК через VPN, сверяется по SHA256 и передается на bastion по SCP |
 | API LLM-посредника недоступен | Средняя / небольшое | Гибридный parser автоматически откатывается на локальный |
 | Один app VM и один PostgreSQL node | Средняя / среднее | Явно принят demo-компромисс, backup БД 14 дней |
 | State хранится на bastion | Низкая / высокое | `chmod 600`, versioned backup после каждого apply и перед destroy |

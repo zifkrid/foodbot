@@ -76,7 +76,23 @@ ssh -J deploy@BASTION_PUBLIC_IP deploy@APP_PRIVATE_IP
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y ca-certificates curl git docker.io docker-compose-v2 awscli postgresql-client
+sudo apt-get install -y ca-certificates curl git unzip docker.io docker-compose-v2 postgresql-client
+
+case "$(uname -m)" in
+  x86_64) aws_arch="x86_64" ;;
+  aarch64|arm64) aws_arch="aarch64" ;;
+  *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+esac
+
+aws_tmp="$(mktemp -d)"
+curl -fsSLo "$aws_tmp/awscliv2.zip" \
+  "https://awscli.amazonaws.com/awscli-exe-linux-$aws_arch.zip"
+unzip -q "$aws_tmp/awscliv2.zip" -d "$aws_tmp"
+sudo "$aws_tmp/aws/install" \
+  --install-dir /usr/local/aws-cli \
+  --bin-dir /usr/local/bin
+aws --version
+
 sudo systemctl enable --now docker
 sudo usermod -aG docker deploy
 exit

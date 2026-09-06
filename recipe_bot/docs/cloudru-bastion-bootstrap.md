@@ -110,15 +110,54 @@ Host foodbot-app
 
 ## 3. Установите инструменты на bastion
 
+Ubuntu 24.04 не содержит пакет `awscli` в штатном репозитории. Установите официальный AWS CLI v2 с учетом архитектуры VM:
+
 ```bash
 sudo apt-get update
-sudo apt-get install -y ca-certificates curl git unzip awscli postgresql-client jq
+sudo apt-get install -y ca-certificates curl git unzip postgresql-client jq
 
-curl -fsSLo /tmp/terraform.zip \
-  https://releases.hashicorp.com/terraform/1.15.9/terraform_1.15.9_linux_amd64.zip
-sudo unzip -o /tmp/terraform.zip -d /usr/local/bin
+case "$(uname -m)" in
+  x86_64) aws_arch="x86_64" ;;
+  aarch64|arm64) aws_arch="aarch64" ;;
+  *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+esac
+
+aws_tmp="$(mktemp -d)"
+curl -fsSLo "$aws_tmp/awscliv2.zip" \
+  "https://awscli.amazonaws.com/awscli-exe-linux-$aws_arch.zip"
+unzip -q "$aws_tmp/awscliv2.zip" -d "$aws_tmp"
+sudo "$aws_tmp/aws/install" \
+  --install-dir /usr/local/aws-cli \
+  --bin-dir /usr/local/bin
+aws --version
+```
+
+Для Terraform не рассчитывайте на прямую загрузку с `releases.hashicorp.com` из bastion: [HashiCorp публично сообщал об ограничении доступности продуктов в России и Беларуси](https://discuss.hashicorp.com/t/access-to-releases-hashicorp-com-is-denied/36348), поэтому российский egress Cloud.ru может получать HTTP 404. Для фактической установки использовался следующий воспроизводимый маршрут:
+
+1. На рабочем ПК с включенным VPN откройте [официальный релиз Terraform 1.15.9](https://releases.hashicorp.com/terraform/1.15.9/) в браузере и скачайте `terraform_1.15.9_linux_amd64.zip`.
+2. Отключать VPN до завершения скачивания не нужно. Передавайте на bastion только полученный ZIP, не распаковывая его на Windows.
+3. С рабочего ПК загрузите архив на bastion по SCP:
+
+```bash
+scp -i ~/.ssh/foodbot_cloudru \
+  ~/Downloads/terraform_1.15.9_linux_amd64.zip \
+  deploy@BASTION_PUBLIC_IP:/tmp/
+```
+
+4. На bastion проверьте архитектуру и SHA256, затем установите бинарник:
+
+```bash
+test "$(uname -m)" = "x86_64"
+
+echo "76edd0b22d2f27d3d2e097cd793209646f719cf60f02ff3af626b07361137da1  /tmp/terraform_1.15.9_linux_amd64.zip" \
+  | sha256sum --check
+
+sudo unzip -o /tmp/terraform_1.15.9_linux_amd64.zip -d /usr/local/bin
+sudo chmod 0755 /usr/local/bin/terraform
 terraform version
 ```
+
+Ожидается `Terraform v1.15.9`. Если VM имеет ARM64, скачайте `linux_arm64` и используйте checksum из официального `terraform_1.15.9_SHA256SUMS`; не запускайте AMD64-бинарник на ARM.
 
 Провайдер 2.0.2 распространяется Cloud.ru отдельным бинарником:
 

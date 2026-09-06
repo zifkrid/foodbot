@@ -18,15 +18,27 @@ users:
 package_update: true
 package_upgrade: false
 packages:
-  - awscli
   - ca-certificates
   - curl
   - docker.io
   - docker-compose-v2
   - git
   - postgresql-client
+  - unzip
 
 runcmd:
+  - |
+    set -eu
+    case "$(uname -m)" in
+      x86_64) AWS_ARCH="x86_64" ;;
+      aarch64|arm64) AWS_ARCH="aarch64" ;;
+      *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+    esac
+    AWS_TMP="$(mktemp -d)"
+    curl -fsSLo "$AWS_TMP/awscliv2.zip" "https://awscli.amazonaws.com/awscli-exe-linux-$AWS_ARCH.zip"
+    unzip -q "$AWS_TMP/awscliv2.zip" -d "$AWS_TMP"
+    "$AWS_TMP/aws/install" --install-dir /usr/local/aws-cli --bin-dir /usr/local/bin
+    aws --version
   - [systemctl, enable, --now, docker]
   - [mkdir, -p, /opt/foodbot]
   - [chown, "deploy:deploy", /opt/foodbot]

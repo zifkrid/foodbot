@@ -2,6 +2,7 @@ from pathlib import Path
 
 
 DOCS = Path("docs")
+BASTION_RUNBOOK = DOCS / "cloudru-bastion-bootstrap.md"
 RUNBOOKS = (
     DOCS / "cloudru-manual-deployment.md",
     DOCS / "cloudru-terraform-deployment.md",
@@ -48,3 +49,38 @@ def test_readme_links_both_cloudru_paths() -> None:
 
     assert "cloudru-manual-deployment.md" in text
     assert "cloudru-terraform-deployment.md" in text
+
+
+def test_bastion_runbook_records_vpn_scp_terraform_bootstrap() -> None:
+    text = BASTION_RUNBOOK.read_text(encoding="utf-8").lower()
+
+    assert "vpn" in text
+    assert "scp" in text
+    assert "terraform_1.15.9_linux_amd64.zip" in text
+    assert "76edd0b22d2f27d3d2e097cd793209646f719cf60f02ff3af626b07361137da1" in text
+    assert "sha256sum --check" in text
+
+
+def test_ubuntu_24_runbooks_do_not_install_awscli_from_ubuntu_apt() -> None:
+    paths = (
+        BASTION_RUNBOOK,
+        DOCS / "cloudru-manual-deployment.md",
+        Path("infra/cloudru/cloud-init.yaml.tftpl"),
+    )
+
+    for path in paths:
+        text = path.read_text(encoding="utf-8")
+        for line in text.splitlines():
+            if "apt-get install" in line:
+                assert "awscli" not in line
+        assert "\n  - awscli\n" not in text
+
+    assert "awscli.amazonaws.com/awscli-exe-linux-" in BASTION_RUNBOOK.read_text(
+        encoding="utf-8"
+    )
+    assert "awscli.amazonaws.com/awscli-exe-linux-" in (
+        DOCS / "cloudru-manual-deployment.md"
+    ).read_text(encoding="utf-8")
+    assert "awscli.amazonaws.com/awscli-exe-linux-" in Path(
+        "infra/cloudru/cloud-init.yaml.tftpl"
+    ).read_text(encoding="utf-8")
