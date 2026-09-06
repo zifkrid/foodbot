@@ -56,6 +56,16 @@ def test_subnet_does_not_send_cidr_and_prefix_length_together() -> None:
     assert "prefix_length" not in subnet_block
 
 
+def test_vm_uses_cloud_init_without_conflicting_image_metadata() -> None:
+    text = (INFRA_DIR / "main.tf").read_text(encoding="utf-8")
+    vm_block = text.split(
+        'resource "cloudru_evolution_compute_vm" "app" {', maxsplit=1
+    )[1].split("\n}", maxsplit=1)[0]
+
+    assert "cloud_init_userdata = base64encode(local.cloud_init)" in vm_block
+    assert "image_metadata" not in vm_block
+
+
 def test_postgres_and_s3_have_demo_safe_defaults() -> None:
     text = read_infra("*.tf")
 

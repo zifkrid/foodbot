@@ -160,12 +160,6 @@ resource "cloudru_evolution_compute_vm" "app" {
   }]
   cloud_init_userdata = base64encode(local.cloud_init)
 
-  image_metadata = {
-    public_key = {
-      string_value = trimspace(var.ssh_public_key)
-    }
-  }
-
   depends_on = [cloudru_evolution_compute_nat_gateway.app]
 }
 
