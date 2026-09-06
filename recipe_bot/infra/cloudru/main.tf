@@ -32,7 +32,6 @@ resource "cloudru_evolution_compute_subnet" "app" {
 
   description    = "Private subnet for FoodBot and Managed PostgreSQL"
   subnet_address = var.app_subnet_cidr
-  prefix_length  = var.app_subnet_prefix_length
   routed_network = true
   default        = false
   vpc_id         = var.bootstrap_vpc_id

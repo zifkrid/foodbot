@@ -48,12 +48,6 @@ variable "app_subnet_cidr" {
   default     = "10.20.0.0/24"
 }
 
-variable "app_subnet_prefix_length" {
-  description = "Prefix length matching app_subnet_cidr."
-  type        = number
-  default     = 24
-}
-
 variable "bastion_private_ip" {
   description = "Private IPv4 address of the persistent bastion, without CIDR suffix."
   type        = string

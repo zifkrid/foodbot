@@ -46,6 +46,16 @@ def test_app_vm_is_private_and_ssh_is_limited_to_bastion() -> None:
     assert 'port_range        = "22:22"' in text
 
 
+def test_subnet_does_not_send_cidr_and_prefix_length_together() -> None:
+    text = (INFRA_DIR / "main.tf").read_text(encoding="utf-8")
+    subnet_block = text.split(
+        'resource "cloudru_evolution_compute_subnet" "app" {', maxsplit=1
+    )[1].split("\n}", maxsplit=1)[0]
+
+    assert "subnet_address = var.app_subnet_cidr" in subnet_block
+    assert "prefix_length" not in subnet_block
+
+
 def test_postgres_and_s3_have_demo_safe_defaults() -> None:
     text = read_infra("*.tf")
 
